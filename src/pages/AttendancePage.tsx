@@ -59,28 +59,42 @@ function fmtTime(t: string | null | undefined) {
   const ampm = h >= 12 ? "PM" : "AM";
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${ampm}`;
 }
-/** Anything worked beyond 9 hours in a day is overtime. */
-const OT_AFTER = 9;
+/** Office timing: 9:00 AM – 6:00 PM, and 8:30 AM – 5:30 PM from 1 Dec 2026. */
+const NEW_SHIFT_FROM = "2026-12-01";
+const shiftFor = (date: string) => (date >= NEW_SHIFT_FROM ? { start: 8 * 60 + 30, end: 17 * 60 + 30 } : { start: 9 * 60, end: 18 * 60 });
+const toMin = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+const minToTime = (t: number) => fmtTime(`${Math.floor(t / 60) % 24}:${String(t % 60).padStart(2, "0")}`);
+const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim() : `${m}m`);
+type DayRow = { employee_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null };
+/** Minutes late (punch-in after office start) / left early (punch-out before office end). */
+const lateBy = (r: DayRow) => (r.source === "register" || !r.punch_in ? 0 : Math.max(0, toMin(r.punch_in) - shiftFor(r.work_date).start));
+const earlyBy = (r: DayRow) => (r.source === "register" || !r.punch_out ? 0 : Math.max(0, shiftFor(r.work_date).end - toMin(r.punch_out)));
 /** Overtime is tracked only for machine IDs H01 – H11. */
 const hasOvertime = (id?: string | null) => /^H\s*0?([1-9]|1[01])$/i.test((id ?? "").trim());
-const otHours = (h: number | null | undefined) => (h != null && Number(h) > OT_AFTER ? Number(h) - OT_AFTER : 0);
-const otOf = (r: { employee_id?: string | null; total_hours: number | null | undefined }) => (hasOvertime(r.employee_id) ? otHours(r.total_hours) : 0);
-/** Clock time when overtime starts: punch-in + 9 hours. */
-function otStart(punchIn: string | null | undefined) {
-  if (!punchIn) return "";
-  const [h, m] = punchIn.split(":").map(Number);
-  const t = h * 60 + m + OT_AFTER * 60;
-  return fmtTime(`${Math.floor(t / 60) % 24}:${String(t % 60).padStart(2, "0")}`);
+/** Overtime starts after 9 hours from punch-in AND after office end (whichever is later). */
+const OT_AFTER = 9;
+const otStartMin = (r: DayRow) => (r.punch_in ? Math.max(toMin(r.punch_in) + OT_AFTER * 60, shiftFor(r.work_date).end) : null);
+const otOf = (r: DayRow) => {
+  if (!hasOvertime(r.employee_id) || !r.punch_in || !r.punch_out) return 0;
+  const m = toMin(r.punch_out) - otStartMin(r)!;
+  return m > 0 ? m / 60 : 0;
+};
+function otStart(r: DayRow) {
+  const m = otStartMin(r);
+  return m == null ? "" : minToTime(m);
 }
-function OtCell({ r }: { r: { employee_id: string; total_hours: number | null; punch_in: string | null } }) {
+function OtCell({ r }: { r: DayRow }) {
   const ot = otOf(r);
   if (!ot) return <span className="text-ink-muted">—</span>;
   return (
     <span>
       <span className="font-semibold text-primary">{fmtHours(ot)}</span>
-      <span className="block text-[11px] text-ink-muted">after {otStart(r.punch_in)}</span>
+      <span className="block text-[11px] text-ink-muted">after {otStart(r)}</span>
     </span>
   );
+}
+function LateTag({ min, label }: { min: number; label: string }) {
+  return min > 0 ? <span className="block text-[11px] font-medium text-warning">{label} {fmtMin(min)}</span> : null;
 }
 
 function fmtHours(h: number | null | undefined) {
@@ -205,20 +219,28 @@ export default function AttendancePage() {
     enabled: view === "weekly" || view === "monthly" || view === "yearly",
     queryFn: async () => {
       const q = view === "weekly"
-        ? db.from("attendance_overtime_weekly").select("employee_id, overtime_hours, overtime_days").eq("week_start", weekStart)
-        : db.from("attendance_overtime_monthly").select("employee_id, month, overtime_hours, overtime_days")
+        ? db.from("attendance_overtime_weekly").select("*").eq("week_start", weekStart)
+        : db.from("attendance_overtime_monthly").select("*")
             .in("month", view === "monthly" ? [month] : Array.from({ length: 12 }, (_, i) => format(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 12 + i, 1), "yyyy-MM")));
       const { data, error } = await q.range(0, 9999);
-      if (error) return {} as Record<string, { hours: number; days: number }>;     // SQL not run yet → no overtime column values
-      const m: Record<string, { hours: number; days: number }> = {};
+      type P = { hours: number; days: number; late: number; early: number };
+      if (error) return {} as Record<string, P>;     // SQL not run yet → no overtime / late values
+      const m: Record<string, P> = {};
       for (const x of (data ?? []) as any[]) {
-        const e = (m[x.employee_id] ??= { hours: 0, days: 0 });
+        const e = (m[x.employee_id] ??= { hours: 0, days: 0, late: 0, early: 0 });
         e.hours += Number(x.overtime_hours || 0); e.days += Number(x.overtime_days || 0);
+        e.late += Number(x.late_days || 0); e.early += Number(x.early_days || 0);
       }
       return m;
     },
   });
   const otFor = (id: string) => (hasOvertime(id) ? otQ.data?.[id] : undefined);   // only H01 – H11
+  const lateFor = (id: string) => otQ.data?.[id];                                    // late / early days: everyone
+  const LateEarly = ({ id }: { id: string }) => {
+    const x = lateFor(id);
+    if (!x || (!x.late && !x.early)) return <span className="text-ink-muted">—</span>;
+    return <span className="text-xs"><span className={x.late ? "font-semibold text-warning" : "text-ink-muted"}>{x.late} late</span><span className="block text-ink-muted">{x.early} left early</span></span>;
+  };
 
   const monthlyQ = useQuery({
     queryKey: ["attendance-monthly", month, company],
@@ -332,11 +354,14 @@ export default function AttendancePage() {
           { header: "Punch In", key: "in", width: 12 },
           { header: "Punch Out", key: "out", width: 12 },
           { header: "Hours", key: "total_hours", width: 10 },
+          { header: "Late by", key: "late", width: 10 },
+          { header: "Left early by", key: "early", width: 13 },
           { header: "Overtime (h)", key: "ot", width: 12 },
           { header: "Overtime from", key: "ot_from", width: 13 },
         ];
         const rows = dailyRows.map((r) => ({ ...r, name: nameOf(r), in: fmtTime(r.punch_in), out: fmtTime(r.punch_out),
-          ot: otOf(r) ? Math.round(otOf(r) * 100) / 100 : "", ot_from: otOf(r) ? otStart(r.punch_in) : "" }));
+          ot: otOf(r) ? Math.round(otOf(r) * 100) / 100 : "", ot_from: otOf(r) ? otStart(r) : "",
+          late: lateBy(r) ? fmtMin(lateBy(r)) : "", early: earlyBy(r) ? fmtMin(earlyBy(r)) : "" }));
         const label = isAdminView ? date : month;
         await exportRowsToExcel(`attendance-daily-${label}${company === "all" ? "" : "-" + company}`, "Daily", `Attendance — ${isAdminView ? fmtDate(date) : format(parseISO(monthStart), "MMMM yyyy")}`, cols, rows);
       } else if (view === "dates") {
@@ -355,9 +380,11 @@ export default function AttendancePage() {
           ...yearMonths.map((m) => ({ header: format(parseISO(m + "-01"), "MMM yy"), key: "m_" + m, width: 8 })),
           { header: "Days Present", key: "days_present", width: 13 }, { header: "Total Hours", key: "total_hours", width: 12 },
           { header: "Missing Out", key: "missing_punch_out", width: 12 },
+          { header: "Late days", key: "late", width: 10 }, { header: "Left early days", key: "early", width: 14 },
           { header: "Overtime (h)", key: "ot", width: 12 },
         ];
         const rows = yearlyRows.map((r) => ({
+          late: lateFor(r.employee_id)?.late ?? 0, early: lateFor(r.employee_id)?.early ?? 0,
           ...r, name: nameOf(r), total_hours: Math.round(r.total_hours * 100) / 100, ot: Math.round((otFor(r.employee_id)?.hours ?? 0) * 100) / 100,
           ...Object.fromEntries(yearMonths.map((m) => ["m_" + m, r.byMonth[m]?.days_present ?? 0])),
         }));
@@ -371,11 +398,13 @@ export default function AttendancePage() {
           { header: "Days Present", key: "days_present", width: 13 }, { header: "Missing Out", key: "missing_punch_out", width: 12 },
           { header: "Total Hours", key: "total_hours", width: 12 }, { header: "Avg Hours/Day", key: "avg_hours_per_day", width: 14 },
           { header: "Earliest In", key: "e_in", width: 12 }, { header: "Latest In", key: "l_in", width: 12 },
+          { header: "Late days", key: "late", width: 10 }, { header: "Left early days", key: "early", width: 14 },
           { header: "Overtime (h)", key: "ot", width: 12 }, { header: "OT days", key: "ot_days", width: 9 },
         ];
         const src = isWeek ? weeklyRows : monthlyRows;
         const rows = src.map((r) => ({ ...r, name: nameOf(r), e_in: fmtTime(r.earliest_in), l_in: fmtTime(r.latest_in),
-          ot: Math.round((otFor(r.employee_id)?.hours ?? 0) * 100) / 100, ot_days: otFor(r.employee_id)?.days ?? 0 }));
+          ot: Math.round((otFor(r.employee_id)?.hours ?? 0) * 100) / 100, ot_days: otFor(r.employee_id)?.days ?? 0,
+          late: lateFor(r.employee_id)?.late ?? 0, early: lateFor(r.employee_id)?.early ?? 0 }));
         const title = isWeek
           ? `Weekly Attendance — ${format(parseISO(weekStart), "d MMM")} to ${format(parseISO(weekEnd), "d MMM yyyy")}`
           : `Monthly Attendance — ${format(parseISO(monthStart), "MMMM yyyy")}`;
@@ -506,13 +535,13 @@ export default function AttendancePage() {
                     <p className="mt-2"><RegisterBadge status={r.status} /></p>
                   ) : (
                   <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span><span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span></div>
-                    <div className="rounded-lg bg-muted px-2.5 py-1.5"><span className="text-ink-muted">Out </span>{r.punch_out ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_out)}</span> : <Missing />}</div>
+                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span><span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span><LateTag min={lateBy(r)} label="Late" /></div>
+                    <div className="rounded-lg bg-muted px-2.5 py-1.5"><span className="text-ink-muted">Out </span>{r.punch_out ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_out)}</span> : <Missing />}<LateTag min={earlyBy(r)} label="Left early" /></div>
                   </div>
                   )}
                   {otOf(r) > 0 && (
                     <p className="mt-1.5 text-xs"><span className="rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">Overtime {fmtHours(otOf(r))}</span>
-                      <span className="ml-1.5 text-ink-muted">after {otStart(r.punch_in)}</span></p>
+                      <span className="ml-1.5 text-ink-muted">after {otStart(r)}</span></p>
                   )}
                 </li>
               ))}
@@ -531,8 +560,8 @@ export default function AttendancePage() {
                     {r.source === "register" ? (
                       <td colSpan={2} className="px-3 sm:px-4 py-3"><RegisterBadge status={r.status} /></td>
                     ) : (<>
-                    <Td>{fmtTime(r.punch_in)}</Td>
-                    <Td>{r.punch_out ? fmtTime(r.punch_out) : <Missing />}</Td>
+                    <Td>{fmtTime(r.punch_in)}<LateTag min={lateBy(r)} label="Late" /></Td>
+                    <Td>{r.punch_out ? fmtTime(r.punch_out) : <Missing />}<LateTag min={earlyBy(r)} label="Left early" /></Td>
                     </>)}
                     <Td>{fmtHours(r.total_hours)}</Td>
                     <Td><OtCell r={r} /></Td>
@@ -592,7 +621,7 @@ export default function AttendancePage() {
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-ink-primary truncate">{nameOf(r)}{company === "all" && <CompanyBadge c={r.company} />}</p>
-                      <p className="text-xs text-ink-muted">ID {r.employee_id} · {fmtHours(r.total_hours)}{(otFor(r.employee_id)?.hours ?? 0) > 0 ? ` · OT ${fmtHours(otFor(r.employee_id)!.hours)}` : ""}{r.missing_punch_out > 0 ? ` · ${r.missing_punch_out} missing out` : ""}</p>
+                      <p className="text-xs text-ink-muted">ID {r.employee_id} · {fmtHours(r.total_hours)}{(otFor(r.employee_id)?.hours ?? 0) > 0 ? ` · OT ${fmtHours(otFor(r.employee_id)!.hours)}` : ""}{lateFor(r.employee_id)?.late ? ` · ${lateFor(r.employee_id)!.late} late` : ""}{r.missing_punch_out > 0 ? ` · ${r.missing_punch_out} missing out` : ""}</p>
                     </div>
                     <span className="shrink-0 rounded-full bg-accent-light px-2.5 py-1 text-xs font-semibold text-primary">{r.days_present} days</span>
                   </div>
@@ -619,6 +648,7 @@ export default function AttendancePage() {
                 ))}
                 <th className="w-[7%] px-2 py-3 text-right font-medium">Days</th>
                 <th className="w-[9%] px-3 py-3 text-right font-medium">Hours</th>
+                <th className="w-[6%] px-2 py-3 text-right font-medium">Late</th>
                 <th className="w-[8%] px-3 py-3 text-right font-medium">OT</th>
               </tr></thead>
               <tbody>
@@ -638,6 +668,7 @@ export default function AttendancePage() {
                     })}
                     <td className="px-2 py-2.5 text-right font-semibold text-ink-primary tabular-nums">{r.days_present}</td>
                     <td className="px-3 py-2.5 text-right text-ink-secondary tabular-nums">{fmtHours(r.total_hours)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums" title={`${lateFor(r.employee_id)?.late ?? 0} late · ${lateFor(r.employee_id)?.early ?? 0} left early`}>{lateFor(r.employee_id)?.late ? <span className="font-medium text-warning">{lateFor(r.employee_id)!.late}</span> : <span className="text-ink-muted">—</span>}</td>
                     <td className="px-3 py-2.5 text-right font-medium text-primary tabular-nums">{(otFor(r.employee_id)?.hours ?? 0) > 0 ? fmtHours(otFor(r.employee_id)!.hours) : <span className="text-ink-muted">—</span>}</td>
                   </tr>
                 ))}
@@ -667,13 +698,16 @@ export default function AttendancePage() {
                     <p className="mt-1.5 text-xs"><span className="rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">Overtime {fmtHours(otFor(r.employee_id)!.hours)}</span>
                       <span className="ml-1.5 text-ink-muted">on {otFor(r.employee_id)!.days} day{otFor(r.employee_id)!.days === 1 ? "" : "s"}</span></p>
                   )}
+                  {(lateFor(r.employee_id)?.late || lateFor(r.employee_id)?.early) ? (
+                    <p className="mt-1.5 text-xs text-warning">{lateFor(r.employee_id)!.late} late · {lateFor(r.employee_id)!.early} left early</p>
+                  ) : null}
                   <p className="mt-2 text-[11px] text-ink-muted">Earliest in {fmtTime(r.earliest_in)} · Latest in {fmtTime(r.latest_in)}</p>
                 </li>
               ))}
             </ul>
             <table className="hidden md:table w-full text-sm">
               <thead><tr className="border-b border-border text-left text-xs uppercase tracking-wide text-ink-muted">
-                <Th>ID</Th><Th>Employee</Th><Th>Days Present</Th><Th>Missing Out</Th><Th>Total Hours</Th><Th>Overtime</Th><Th>Avg / Day</Th><Th>Earliest In</Th><Th>Latest In</Th>
+                <Th>ID</Th><Th>Employee</Th><Th>Days Present</Th><Th>Missing Out</Th><Th>Total Hours</Th><Th>Late / Early</Th><Th>Overtime</Th><Th>Avg / Day</Th><Th>Earliest In</Th><Th>Latest In</Th>
               </tr></thead>
               <tbody>
                 {(view === "weekly" ? weeklyRows : monthlyRows).map((r) => (
@@ -683,6 +717,7 @@ export default function AttendancePage() {
                     <Td>{r.days_present}</Td>
                     <Td>{r.missing_punch_out > 0 ? <span className="text-warning">{r.missing_punch_out}</span> : 0}</Td>
                     <Td>{fmtHours(r.total_hours)}</Td>
+                    <Td><LateEarly id={r.employee_id} /></Td>
                     <Td>{(otFor(r.employee_id)?.hours ?? 0) > 0
                       ? <span><span className="font-semibold text-primary">{fmtHours(otFor(r.employee_id)!.hours)}</span><span className="block text-[11px] text-ink-muted">{otFor(r.employee_id)!.days} day{otFor(r.employee_id)!.days === 1 ? "" : "s"}</span></span>
                       : <span className="text-ink-muted">—</span>}</Td>
