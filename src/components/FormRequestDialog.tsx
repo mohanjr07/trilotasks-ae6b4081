@@ -163,7 +163,7 @@ export default function FormRequestDialog({
       return (data ?? []).map((r: any) => r.name as string);
     },
   });
-  const [projectMode, setProjectMode] = useState<Record<string, "consumables" | "project" | "">>({});
+  const [projectMode, setProjectMode] = useState<Record<string, "consumables" | "internal" | "project" | "">>({});
   useEffect(() => { if (open) setProjectMode({}); }, [open, existing?.id, title]);
 
   const setField = (k: string, v: string) => setData((d) => ({ ...d, fields: { ...d.fields, [k]: v } }));
@@ -258,23 +258,27 @@ export default function FormRequestDialog({
             )}
           </>
         ) : f.type === "project" ? (() => {
-          const mode = projectMode[f.key] ?? (v === "Consumables" ? "consumables" : v ? "project" : "");
-          const names = v && v !== "Consumables" && !projectNames.includes(v) ? [v, ...projectNames] : projectNames;
+          // fixed choices store their own name as the value; anything else is a project name
+          const FIXED: Record<string, string> = { consumables: "Consumables", internal: "Internal" };
+          const fixedKey = Object.keys(FIXED).find((k) => FIXED[k] === v);
+          const mode = projectMode[f.key] ?? (fixedKey ?? (v ? "project" : ""));
+          const names = v && !fixedKey && !projectNames.includes(v) ? [v, ...projectNames] : projectNames;
           return (
             <div className="grid gap-2 sm:grid-cols-2">
               <select id={`f-${f.key}`} value={mode}
                 onChange={(e) => {
-                  const m = e.target.value as "consumables" | "project" | "";
+                  const m = e.target.value as "consumables" | "internal" | "project" | "";
                   setProjectMode((pm) => ({ ...pm, [f.key]: m }));
-                  setField(f.key, m === "consumables" ? "Consumables" : "");
+                  setField(f.key, FIXED[m] ?? "");
                 }}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
                 <option value="">Select…</option>
                 <option value="consumables">Consumables</option>
+                <option value="internal">Internal</option>
                 <option value="project">Project</option>
               </select>
               {mode === "project" && (
-                <select aria-label="Choose project" value={v === "Consumables" ? "" : v} onChange={(e) => setField(f.key, e.target.value)}
+                <select aria-label="Choose project" value={fixedKey ? "" : v} onChange={(e) => setField(f.key, e.target.value)}
                   className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
                   <option value="">Choose project…</option>
                   {names.map((n) => <option key={n} value={n}>{n}</option>)}
