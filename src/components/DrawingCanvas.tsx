@@ -207,7 +207,7 @@ export default function DrawingCanvas({ value, onChange }: Props) {
       </div>
 
       {/* Canvas */}
-      <div ref={wrapRef} className="flex-1 min-h-0 bg-white relative overflow-hidden">
+      <div ref={wrapRef} className="keep-light flex-1 min-h-0 bg-white relative overflow-hidden">
         <canvas
           ref={canvasRef}
           width={dims.w}

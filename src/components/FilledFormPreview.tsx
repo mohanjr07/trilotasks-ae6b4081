@@ -107,7 +107,7 @@ const FilledFormPreview = forwardRef<FilledFormHandle, {
     return <FormDocument ref={fallbackRef} schema={schema} request={request} names={names} />;
   }
   return (
-    <div className="bg-white text-black">
+    <div className="keep-light bg-white text-black">
       {!rendered && !officeUrl && <div className="p-10 text-center text-sm text-neutral-500">Loading form…</div>}
       {rendered && (
         <div className="flex justify-end border-b border-neutral-200 bg-neutral-50 px-3 py-1.5">

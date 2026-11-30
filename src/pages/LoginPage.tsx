@@ -53,7 +53,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen bg-[#f0f0f0]">
+    <div className="keep-light flex min-h-screen bg-[#f0f0f0]">
       {/* Left illustration panel */}
       <div className="hidden lg:flex lg:w-1/2 items-center justify-center bg-[#f0f0f0] p-12 relative overflow-hidden">
         <motion.div
