@@ -250,11 +250,12 @@ export default function OvertimePage() {
       </div>
 
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className={`flex gap-1 border-b border-border ${pendingCount || rejectedCount ? "" : "invisible"}`}>
-          {([["pending", `Waiting for Hari's approval${pendingCount ? ` (${pendingCount})` : ""}`], ["verified", "Approved"], ...(rejectedCount ? [["rejected", `Rejected (${rejectedCount})`]] : []), ["all", "All"]] as Array<[typeof tab, string]>).map(([k, label]) => (
+        {/* phones: short labels, and the row scrolls inside itself instead of widening the page */}
+        <div className={`flex max-w-full gap-1 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${pendingCount || rejectedCount ? "" : "invisible"}`}>
+          {([["pending", `Waiting for Hari's approval${pendingCount ? ` (${pendingCount})` : ""}`, `Waiting${pendingCount ? ` (${pendingCount})` : ""}`], ["verified", "Approved", "Approved"], ...(rejectedCount ? [["rejected", `Rejected (${rejectedCount})`, `Rejected (${rejectedCount})`]] : []), ["all", "All", "All"]] as Array<[typeof tab, string, string]>).map(([k, label, short]) => (
             <button key={k} onClick={() => { setTab(k); setPicked(new Set()); }}
-              className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px whitespace-nowrap ${tab === k ? "border-primary text-primary" : "border-transparent text-ink-muted hover:text-ink-secondary"}`}>
-              {label}
+              className={`shrink-0 px-3 sm:px-4 py-2.5 text-sm font-medium border-b-2 -mb-px whitespace-nowrap ${tab === k ? "border-primary text-primary" : "border-transparent text-ink-muted hover:text-ink-secondary"}`}>
+              <span className="sm:hidden">{short}</span><span className="hidden sm:inline">{label}</span>
             </button>
           ))}
         </div>
@@ -296,7 +297,7 @@ export default function OvertimePage() {
                       {canApprove && isPendingOt(r) && (
                         <input type="checkbox" className="h-4 w-4 accent-primary" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} aria-label="Select" />
                       )}
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 max-sm:basis-[calc(100%-2rem)]">
                         <p className="text-sm font-medium text-ink-primary truncate">{nameOf(r.employee_id)}</p>
                         <p className="text-xs text-ink-muted">
                           Entered by {nameOf(r.created_by)}{r.note ? ` · ${r.note}` : ""}
