@@ -218,7 +218,8 @@ export default function OvertimePage() {
               : "Overtime entered by the managers."}
           </p>
         </div>
-        <div className="flex gap-2">
+        {/* phones: buttons wrap onto new lines and share the width, nothing runs off the screen */}
+        <div className="flex flex-wrap gap-2 max-sm:[&>button]:min-w-[calc(50%-4px)] max-sm:[&>button]:flex-1 sm:justify-end">
           {canApprove && pendingPicked.length > 0 && (
             <Button variant="outline" className="gap-1.5 text-destructive hover:text-destructive" disabled={reject.isPending}
               onClick={() => { setRejectReason(""); setRejectIds(pendingPicked); }}>
