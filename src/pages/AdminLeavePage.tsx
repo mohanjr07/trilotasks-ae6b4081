@@ -1,7 +1,7 @@
 import { Fragment, useState, useEffect } from "react";
 import MobileSegments from "@/components/MobileSegments";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle } from "lucide-react";
+import { Search, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle, Pencil } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
@@ -23,6 +23,7 @@ export default function AdminLeavePage() {
   const { user, profile } = useAuth();
   const queryClient = useQueryClient();
   const isStrictAdmin = profile?.role === "admin";
+  const [editLeave, setEditLeave] = useState<any>(null);   // admin: edit a leave
   const [tab, setTab] = useState("all");
   const [search, setSearch] = useState("");
   const [reviewReq, setReviewReq] = useState<any>(null);
@@ -245,6 +246,12 @@ export default function AdminLeavePage() {
             </div>
             <div className="flex items-center gap-2 w-full sm:w-auto pl-[52px] sm:pl-0">
             <StatusBadge status={displayStatus} />
+            {isStrictAdmin && !isReverted && req.status !== "rejected" && (
+              <Button size="icon" variant="outline" className="h-9 w-9 text-ink-muted border-border hover:bg-muted"
+                onClick={(e) => { e.stopPropagation(); setEditLeave(req); }} title="Edit this leave">
+                <Pencil className="h-4 w-4" />
+              </Button>
+            )}
             {isStrictAdmin && req.status === "pending" && !isReverted && (
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" className="text-success border-success/30 hover:bg-success-light"
@@ -299,6 +306,7 @@ export default function AdminLeavePage() {
         isPending={deleteRequest.isPending}
       />
       {isStrictAdmin && <AssignLeaveModal open={showAssignLeave} onClose={() => setShowAssignLeave(false)} />}
+      {isStrictAdmin && editLeave && <AssignLeaveModal open editing={editLeave} onClose={() => setEditLeave(null)} />}
       {isStrictAdmin && <ExportLeaveModal open={showExport} onClose={() => setShowExport(false)} />}
     </AnimatedPage>
   );
@@ -493,7 +501,8 @@ function ReviewModal({ request, onClose }: { request: any; onClose: () => void }
   );
 }
 
-function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** Assign leave on behalf of people — or, with `editing`, change an existing leave. */
+function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: () => void; editing?: any }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   // several people can get the same leave in one go
@@ -534,6 +543,22 @@ function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => voi
     setStartTime("");
     setEndTime("");
   };
+
+  // editing: start from the leave's current values
+  useEffect(() => {
+    if (!open || !editing) return;
+    const cat = editing.leave_category ?? (editing.type === "permission" ? "permission" : editing.type === "on_duty" ? "on_duty" : "casual_leave");
+    setEmployeeIds([editing.employee_id]);
+    setLeaveCategory(cat);
+    setStartDate(editing.start_date ?? "");
+    setEndDate(editing.end_date && editing.end_date !== editing.start_date ? editing.end_date : "");
+    setReason(editing.reason ?? "");
+    setHalfDayPeriod(editing.half_day_period === "PM" ? "PM" : "AM");
+    setStartTime(editing.start_time ? String(editing.start_time).slice(0, 5) : "");
+    setEndTime(editing.end_time ? String(editing.end_time).slice(0, 5) : "");
+    // after the category effect below has run
+    setTimeout(() => setDuration(editing.is_half_day ? "half" : editing.start_time && cat === "on_duty" ? "time" : "full"), 0);
+  }, [open, editing?.id]);
 
   // When the user switches to "Late", auto-default to half-day (its old behaviour).
   // Switching away from Late doesn't auto-reset — the admin's explicit choice wins.
@@ -593,6 +618,20 @@ function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => voi
         payload.start_time = startTime;
         payload.end_time = endTime;
       }
+      if (editing) {
+        // keep its approval as it is; only the leave details change
+        const { status: _s, reviewed_by: _rb, reviewed_at: _ra, ...details } = payload as any;
+        const { data: saved, error } = await supabase.from("leave_requests").update({
+          ...details,
+          is_half_day: isHalfDay,
+          half_day_period: isHalfDay ? halfDayPeriod : null,
+          start_time: needsTime ? startTime : null,
+          end_time: needsTime ? endTime : null,
+        } as any).eq("id", editing.id).select("id");
+        if (error) throw error;
+        if (!saved?.length) throw new Error("You don't have permission to edit this leave");
+        return true;
+      }
       const { error } = await supabase.from("leave_requests").insert(employeeIds.map((id) => ({ ...payload, employee_id: id })) as any);
       if (error) throw error;
       return true;
@@ -602,7 +641,7 @@ function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => voi
       queryClient.invalidateQueries({ queryKey: ["admin-leave"] });
       queryClient.invalidateQueries({ queryKey: ["casual-leave-usage"] });
       queryClient.invalidateQueries({ queryKey: ["my-leave"] });
-      toast.success(employeeIds.length > 1 ? `Leave assigned to ${employeeIds.length} people` : "Leave assigned on behalf of employee");
+      toast.success(editing ? "Leave updated" : employeeIds.length > 1 ? `Leave assigned to ${employeeIds.length} people` : "Leave assigned on behalf of employee");
       resetForm();
       onClose();
     },
@@ -619,13 +658,13 @@ function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => voi
             className="relative w-full max-w-[460px] max-h-[92dvh] overflow-y-auto rounded-modal bg-card p-5 sm:p-6 shadow-modal mx-4">
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-heading text-xl font-bold text-ink-primary">
-                {isPermission ? "Assign Permission on Behalf" : "Assign Leave on Behalf"}
+                {editing ? `Edit ${isPermission ? "Permission" : "Leave"} — ${editing.employee?.full_name ?? ""}` : isPermission ? "Assign Permission on Behalf" : "Assign Leave on Behalf"}
               </h2>
               <button onClick={onClose} className="text-ink-muted hover:text-ink-primary"><X className="h-5 w-5" /></button>
             </div>
 
             <div className="space-y-4">
-              <div>
+              {!editing && <div>
                 {(() => {
                   const shown = (employees as any[]).filter((e) => !empFind.trim() || (e.full_name ?? "").toLowerCase().includes(empFind.trim().toLowerCase()));
                   const allShown = shown.length > 0 && shown.every((e) => employeeIds.includes(e.id));
@@ -669,7 +708,7 @@ function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => voi
                     </div>
                   </>);
                 })()}
-              </div>
+              </div>}
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-ink-primary">Leave Category *</label>
                 <Select value={leaveCategory} onValueChange={setLeaveCategory}>
@@ -812,7 +851,7 @@ function AssignLeaveModal({ open, onClose }: { open: boolean; onClose: () => voi
               <div className="flex gap-3 pt-2">
                 <Button variant="outline" onClick={onClose} className="flex-1">Cancel</Button>
                 <Button onClick={() => assign.mutate()} disabled={assign.isPending} className="flex-1">
-                  {assign.isPending ? "Assigning..." : `${isPermission ? "Assign Permission" : "Assign Leave"}${employeeIds.length > 1 ? ` (${employeeIds.length})` : ""}`}
+                  {assign.isPending ? (editing ? "Saving..." : "Assigning...") : editing ? "Save changes" : `${isPermission ? "Assign Permission" : "Assign Leave"}${employeeIds.length > 1 ? ` (${employeeIds.length})` : ""}`}
                 </Button>
               </div>
             </div>
