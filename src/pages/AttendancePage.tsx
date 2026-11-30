@@ -59,7 +59,7 @@ function fmtTime(t: string | null | undefined) {
   const ampm = h >= 12 ? "PM" : "AM";
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${ampm}`;
 }
-/** Office timing: 9:00 AM – 6:00 PM, and 8:30 AM – 5:30 PM from 1 Dec 2026. */
+/** Office timing: 9:00 AM – 6:00 PM (grace till 9:30), and 8:30 AM – 5:30 PM (grace till 9:00) from 1 Dec 2026. */
 const NEW_SHIFT_FROM = "2026-12-01";
 const shiftFor = (date: string) => (date >= NEW_SHIFT_FROM ? { start: 8 * 60 + 30, end: 17 * 60 + 30 } : { start: 9 * 60, end: 18 * 60 });
 const toMin = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
@@ -67,7 +67,13 @@ const minToTime = (t: number) => fmtTime(`${Math.floor(t / 60) % 24}:${String(t 
 const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim() : `${m}m`);
 type DayRow = { employee_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null };
 /** Minutes late (punch-in after office start) / left early (punch-out before office end). */
-const lateBy = (r: DayRow) => (r.source === "register" || !r.punch_in ? 0 : Math.max(0, toMin(r.punch_in) - shiftFor(r.work_date).start));
+/** 30 minutes' grace: late only when punching in after office start + 30 min (then counted from office start). */
+const LATE_GRACE_MIN = 30;
+const lateBy = (r: DayRow) => {
+  if (r.source === "register" || !r.punch_in) return 0;
+  const m = toMin(r.punch_in) - shiftFor(r.work_date).start;
+  return m > LATE_GRACE_MIN ? m : 0;
+};
 const earlyBy = (r: DayRow) => (r.source === "register" || !r.punch_out ? 0 : Math.max(0, shiftFor(r.work_date).end - toMin(r.punch_out)));
 /** Overtime is tracked only for machine IDs H01 – H11. */
 const hasOvertime = (id?: string | null) => /^H\s*0?([1-9]|1[01])$/i.test((id ?? "").trim());
