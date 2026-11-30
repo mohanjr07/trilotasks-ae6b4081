@@ -31,8 +31,6 @@ const PAGES: Record<string, () => Promise<unknown>> = {
   "/documents": () => import("@/pages/DocumentsPage"),
   "/users": () => import("@/pages/UsersPage"),
   "/team-members": () => import("@/pages/TeamMembersPage"),
-  "/teams": () => import("@/pages/TeamsPage"),
-  "/my-teams": () => import("@/pages/TeamsPage"),
   "/notes": () => import("@/pages/NotesPage"),
   "/organisation-flow": () => import("@/pages/OrganisationFlowPage"),
   "/attendance": () => import("@/pages/AttendancePage"),

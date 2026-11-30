@@ -36,7 +36,6 @@ const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
 const NotificationsPage = lazy(() => import("@/pages/NotificationsPage"));
 const ProfilePage = lazy(() => import("@/pages/ProfilePage"));
 const CalendarPage = lazy(() => import("@/pages/CalendarPage"));
-const TeamsPage = lazy(() => import("@/pages/TeamsPage"));
 const NotesPage = lazy(() => import("@/pages/NotesPage"));
 const InternDashboard = lazy(() => import("@/pages/InternDashboard"));
 const ProjectsPage = lazy(() => import("@/pages/ProjectsPage"));
@@ -154,12 +153,13 @@ const App = () => (
               <Route path="/reports" element={<ProtectedRoute allowedRoles={["admin", "manager"]}><ReportsPage /></ProtectedRoute>} />
               <Route path="/calendar" element={<CalendarPage />} />
               <Route path="/attendance" element={<ProtectedRoute><AttendanceGate><AttendancePage /></AttendanceGate></ProtectedRoute>} />
-              <Route path="/teams" element={<ProtectedRoute allowedRoles={["admin", "manager"]}><TeamsPage /></ProtectedRoute>} />
+              {/* Teams (meetings) removed — old links go home */}
+              <Route path="/teams" element={<Navigate to="/" replace />} />
               <Route path="/team-members" element={<TeamMembersPage />} />
               <Route path="/settings" element={<ProtectedRoute allowedRoles={["admin", "manager"]}><SettingsPage /></ProtectedRoute>} />
               <Route path="/my-dashboard" element={<ProtectedRoute allowedRoles={["employee"]}><EmployeeDashboard /></ProtectedRoute>} />
               <Route path="/my-tasks" element={<ProtectedRoute allowedRoles={["employee", "manager"]}><TasksPage myTasksOnly /></ProtectedRoute>} />
-              <Route path="/my-teams" element={<ProtectedRoute allowedRoles={["employee"]}><TeamsPage /></ProtectedRoute>} />
+              <Route path="/my-teams" element={<Navigate to="/" replace />} />
               <Route path="/my-leave" element={<ProtectedRoute allowedRoles={["employee", "manager"]}><EmployeeLeavePage /></ProtectedRoute>} />
               <Route path="/intern-dashboard" element={<ProtectedRoute allowedRoles={["intern"]}><InternDashboard /></ProtectedRoute>} />
               <Route path="/intern-tasks" element={<ProtectedRoute allowedRoles={["intern"]}><TasksPage myTasksOnly /></ProtectedRoute>} />
