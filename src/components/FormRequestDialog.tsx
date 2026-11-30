@@ -28,6 +28,15 @@ export type RequestableForm = {
   current_number: number;
 };
 
+/** Is a bill needed for this row? (e.g. not for Cash payments in the expense form) */
+function billRequired(t: { rowAttachments?: { required?: boolean; optionalWhen?: { column: string; values: string[] } } }, r: Record<string, string>) {
+  const ra = t.rowAttachments;
+  if (!ra?.required) return false;
+  const ow = ra.optionalWhen;
+  if (ow && ow.values.map((v) => v.toLowerCase()).includes(String(r[ow.column] ?? "").trim().toLowerCase())) return false;
+  return true;
+}
+
 export default function FormRequestDialog({
   open, onClose, form, existing, onSubmitted, presetProjectId,
 }: {
@@ -187,7 +196,7 @@ export default function FormRequestDialog({
       // every payment row needs its bill
       for (const t of schema.tables ?? []) {
         if (!t.rowAttachments?.required) continue;
-        const i = (cleanTables[t.key] ?? []).findIndex((r) => !rowBills(r).length);
+        const i = (cleanTables[t.key] ?? []).findIndex((r) => !rowBills(r).length && billRequired(t, r));
         if (i >= 0) throw new Error(`Attach the bill for ${t.label.toLowerCase()} row ${i + 1}${cleanTables[t.key][i].description ? ` (${cleanTables[t.key][i].description})` : ""}`);
       }
       // bills attached to rows are also listed in data.attachments (viewer + file access), tagged with their row
@@ -452,7 +461,7 @@ export default function FormRequestDialog({
                       {t.rowAttachments && (
                         <div className="mt-2">
                           <FormAttachmentsEditor compact max={5} userId={user?.id ?? ""}
-                            label={`${t.rowAttachments.label ?? "Bill"}${t.rowAttachments.required ? " *" : ""}`}
+                            label={`${t.rowAttachments.label ?? "Bill"}${billRequired(t, r) ? " *" : " (optional for cash)"}`}
                             value={rowBills(r)} onChange={(v) => setCell(t.key, i, ROW_BILLS, JSON.stringify(v))} />
                         </div>
                       )}

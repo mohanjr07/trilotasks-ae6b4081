@@ -37,7 +37,7 @@ export type FormTable = {
   totals?: string[];       // number columns summed in a TOTAL row
   fixedRows?: Array<Record<string, string>>; // a fixed list (checklist) — no adding / removing rows
   excelImport?: boolean;   // "Import from Excel" fills these rows (and the form's fields)
-  rowAttachments?: { required?: boolean; label?: string }; // bills attached to each row (stored in row.__bills)
+  rowAttachments?: { required?: boolean; label?: string; optionalWhen?: { column: string; values: string[] } }; // bills attached to each row (stored in row.__bills); optionalWhen: not needed when that column has one of these values
 };
 
 export type FormSchema = {
@@ -279,7 +279,7 @@ export const FORM_SCHEMAS: FormSchema[] = [
     ],
     tables: [{
       key: "expenses", label: "Expenses", minRows: 3, totals: ["amount", "gst", "total"], excelImport: true,
-      rowAttachments: { required: true, label: "Bill / receipt for this payment" },
+      rowAttachments: { required: true, label: "Bill / receipt for this payment", optionalWhen: { column: "mode", values: ["Cash"] } },  // cash payments: bill optional
       columns: [
         { key: "date", label: "Date", type: "date", width: "11%" },
         { key: "category", label: "Category", width: "11%" },
