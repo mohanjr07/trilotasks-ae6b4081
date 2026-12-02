@@ -72,8 +72,7 @@ type DayRow = { employee_id?: string | null; work_date: string; punch_in: string
 const LATE_GRACE_MIN = 30;
 const lateBy = (r: DayRow) => {
   if (r.source === "register" || !r.punch_in) return 0;
-  const m = toMin(r.punch_in) - shiftFor(r.work_date).start;
-  return m > LATE_GRACE_MIN ? m : 0;
+  return Math.max(0, toMin(r.punch_in) - (shiftFor(r.work_date).start + LATE_GRACE_MIN));   // counted from the end of the grace
 };
 const earlyBy = (r: DayRow) => (r.source === "register" || !r.punch_out ? 0 : Math.max(0, shiftFor(r.work_date).end - toMin(r.punch_out)));
 /** Overtime is tracked only for machine IDs H01 – H11. */
