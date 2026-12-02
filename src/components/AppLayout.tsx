@@ -135,6 +135,17 @@ const shortLabel: Record<string, string> = {
   "/leave": "Leave", "/my-leave": "Leave",
 };
 
+/** Trilo logo: the light-mode and dark-mode versions swap the moment the theme changes (CSS only, no waiting). */
+function ThemeLogo({ className }: { className: string }) {
+  const base = import.meta.env.BASE_URL;
+  return (
+    <>
+      <img src={`${base}logo-light-ui.png`} alt="Trilo Automation" className={cn(className, "object-contain block dark:hidden")} fetchPriority="high" decoding="async" />
+      <img src={`${base}logo-dark-ui.png`} alt="Trilo Automation" className={cn(className, "object-contain hidden dark:block")} fetchPriority="high" decoding="async" />
+    </>
+  );
+}
+
 export default function AppLayout() {
   const { profile, signOut, user: authUser } = useAuth() as any;
   // project names vs numbers — set before the pages below fetch anything
@@ -250,23 +261,9 @@ export default function AppLayout() {
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 border-r border-border bg-card z-30">
         <div className="flex h-[60px] items-center gap-2 px-5 border-b border-border">
-          {/* Both logos are always mounted — we just toggle visibility via CSS
-              so the browser never has to re-fetch/decode on theme switch. */}
+          {/* light / dark logo switch instantly with the theme (pure CSS, see ThemeLogo) */}
           <div className="relative h-28 flex items-center">
-            <img
-              src={`${import.meta.env.BASE_URL}logo.png`}
-              alt="Trilo Automation"
-              className={cn("h-28 object-contain transition-opacity duration-150", isDark ? "opacity-0 absolute inset-0" : "opacity-100")}
-              fetchPriority="high"
-              decoding="sync"
-            />
-            <img
-              src={`${import.meta.env.BASE_URL}logo-dark.png`}
-              alt="Trilo Automation"
-              className={cn("h-28 object-contain transition-opacity duration-150", isDark ? "opacity-100" : "opacity-0 absolute inset-0")}
-              fetchPriority="high"
-              decoding="sync"
-            />
+            <ThemeLogo className="h-28" />
           </div>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 py-4">
@@ -332,20 +329,7 @@ export default function AppLayout() {
             <div className="flex h-[60px] items-center justify-between px-5 border-b border-border">
               <div className="flex items-center gap-2">
                 <div className="relative h-24 flex items-center">
-                  <img
-                    src={`${import.meta.env.BASE_URL}logo.png`}
-                    alt="Trilo Automation"
-                    className={cn("h-24 object-contain transition-opacity duration-150", isDark ? "opacity-0 absolute inset-0" : "opacity-100")}
-                    fetchPriority="high"
-                    decoding="sync"
-                  />
-                  <img
-                    src={`${import.meta.env.BASE_URL}logo-dark.png`}
-                    alt="Trilo Automation"
-                    className={cn("h-24 object-contain transition-opacity duration-150", isDark ? "opacity-100" : "opacity-0 absolute inset-0")}
-                    fetchPriority="high"
-                    decoding="sync"
-                  />
+            <ThemeLogo className="h-24" />
                 </div>
               </div>
               <button onClick={() => setSidebarOpen(false)} className="text-ink-muted">
