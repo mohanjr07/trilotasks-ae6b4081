@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { endsNextDay, fmtMinutes, rangeLabel, rangeMinutes } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion } from "framer-motion";
 import { Plus, Calendar as CalendarIcon } from "lucide-react";
@@ -118,7 +119,7 @@ export default function EmployeeLeavePage() {
                 <p className="text-sm text-ink-primary font-medium">
                   {req.start_date && format(new Date(req.start_date), "MMM d, yyyy")}
                   {req.end_date && req.end_date !== req.start_date && ` — ${format(new Date(req.end_date), "MMM d, yyyy")}`}
-                  {req.start_time && ` · ${fmtTime(req.start_time)}–${fmtTime(req.end_time)}`}
+                  {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time)}`}
                 </p>
                 <p className="text-xs text-ink-muted mt-1">{req.reason}</p>
                 {req.reviewer?.full_name && (req.status === "approved" || req.status === "rejected") && (
@@ -362,7 +363,8 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
           toast.error(isPermission ? "Start time and end time are required for Permission" : "From and To time are required for On Duty");
           throw new Error("missing time");
         }
-        if (startTime >= endTime) {
+        // On Duty may run past midnight (8:00 PM → 1:00 AM); Permission stays within the day
+        if (startTime === endTime || (isPermission && startTime > endTime)) {
           toast.error("End time must be after start time");
           throw new Error("bad time range");
         }
@@ -596,10 +598,12 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
                       <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className="h-10" />
                     </div>
                   </div>
-                  {startTime && endTime && startTime < endTime && (
+                  {startTime && endTime && (startTime < endTime || (!isPermission && startTime !== endTime)) && (
                     <p className="text-[11px] text-ink-muted -mt-2">
                       You're requesting {isPermission ? "permission" : "on duty"} from {fmtTime(startTime)} to {fmtTime(endTime)}
-                      {startDate && isValidDate(startDate) && ` on ${format(new Date(startDate), "MMM d, yyyy")}`}.
+                      {endsNextDay(startTime, endTime) ? " (next day)" : ""}
+                      {startDate && isValidDate(startDate) && ` on ${format(new Date(startDate), "MMM d, yyyy")}`}
+                      {" — "}<b>total {fmtMinutes(rangeMinutes(startTime, endTime))}</b>.
                     </p>
                   )}
                 </>

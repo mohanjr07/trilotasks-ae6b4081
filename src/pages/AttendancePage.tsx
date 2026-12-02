@@ -6,6 +6,7 @@
 //  employees see only their own rows (enforced by RLS).
 // ─────────────────────────────────────────────────────────────────────────────
 import { useMemo, useState } from "react";
+import { rangeLabel } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -784,7 +785,7 @@ function RegisterBadge({ status }: { status?: string | null }) {
 type OdRow = { employee_id: string; start_date: string; end_date: string | null; is_half_day: boolean | null; half_day_period: string | null; start_time: string | null; end_time: string | null };
 /** "PM", "4:51 PM – 6:00 PM" or "" (full day) */
 function odText(o: OdRow) {
-  if (o.start_time && o.end_time) return `${fmtTime(o.start_time)} – ${fmtTime(o.end_time)}`;
+  if (o.start_time && o.end_time) return rangeLabel(o.start_time, o.end_time);   // e.g. 8:00 PM – 1:00 AM (next day) · 5h
   if (o.is_half_day) return o.half_day_period === "PM" ? "afternoon" : "morning";
   return "";
 }

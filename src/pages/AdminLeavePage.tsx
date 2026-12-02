@@ -1,4 +1,5 @@
 import { Fragment, useState, useEffect } from "react";
+import { endsNextDay, fmtMinutes, rangeLabel, rangeMinutes } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle, Pencil } from "lucide-react";
@@ -241,7 +242,7 @@ export default function AdminLeavePage() {
                 {" · "}
                 {req.start_date && format(new Date(req.start_date), "MMM d")}
                 {req.end_date && req.end_date !== req.start_date && `–${format(new Date(req.end_date), "MMM d")}`}
-                {req.start_time && ` · ${String(req.start_time).slice(0, 5)}–${String(req.end_time).slice(0, 5)}`}
+                {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time)}`}
               </p>
             </div>
             <div className="flex items-center gap-2 w-full sm:w-auto pl-[52px] sm:pl-0">
@@ -380,7 +381,7 @@ function LeaveDetailModal({ request, onClose }: { request: any; onClose: () => v
                   {request.end_date && request.end_date !== request.start_date
                     ? ` – ${format(new Date(request.end_date), "MMM d, yyyy")}`
                     : ""}
-                  {request.start_time && ` · ${String(request.start_time).slice(0, 5)} – ${String(request.end_time).slice(0, 5)}`}
+                  {request.start_time && ` · ${rangeLabel(request.start_time, request.end_time)}`}
                 </span>
               </div>
               {request.reason && (
@@ -590,7 +591,8 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
           toast.error("Start time and end time are required");
           return false;
         }
-        if (startTime >= endTime) {
+        // On Duty may run past midnight (8:00 PM → 1:00 AM); Permission stays within the day
+        if (startTime === endTime || (isPermission && startTime > endTime)) {
           toast.error("End time must be after start time");
           return false;
         }
@@ -823,6 +825,11 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
                       <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
                     </div>
                   </div>
+                  {startTime && endTime && startTime !== endTime && !(isPermission && startTime > endTime) && (
+                    <p className="-mt-2 text-[11px] text-ink-muted">
+                      Total <b>{fmtMinutes(rangeMinutes(startTime, endTime))}</b>{endsNextDay(startTime, endTime) ? " — ends the next day" : ""}
+                    </p>
+                  )}
                 </>
               ) : (
                 <div className="grid grid-cols-2 gap-3">
