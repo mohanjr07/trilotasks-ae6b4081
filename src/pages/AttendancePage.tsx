@@ -304,23 +304,47 @@ export default function AttendancePage() {
 
   const dailyRows = useMemo(() => (dailyQ.data ?? []).filter(matches), [dailyQ.data, search]);
 
-  // On Duty marked in Leaves: someone who punched in and went out on duty has no punch-out — show their OD instead
-  const odQ = useQuery({
-    queryKey: ["attendance-od", isAdminView ? date : month],
+  // Leaves (approved, not reverted): leave / OD / permission / WFH / late show on the day,
+  // OD stands in for a missing punch-out, and a leave covering the morning / evening hides Late / Left early
+  const leaveQ = useQuery({
+    queryKey: ["attendance-leaves", isAdminView ? date : month],
     enabled: view === "daily",
     queryFn: async () => {
       const from = isAdminView ? date : monthStart, to = isAdminView ? date : monthEnd;
       const { data, error } = await db.from("leave_requests")
-        .select("employee_id, start_date, end_date, is_half_day, half_day_period, start_time, end_time, type, leave_category, status, reverted_at")
-        .or("type.eq.on_duty,leave_category.eq.on_duty")
+        .select("employee_id, start_date, end_date, is_half_day, half_day_period, start_time, end_time, type, leave_category, status, reverted_at, employee:profiles!leave_requests_employee_id_fkey(full_name, biometric_code)")
         .eq("status", "approved").is("reverted_at", null)
         .lte("start_date", to).gte("start_date", format(addDays(parseISO(from), -62), "yyyy-MM-dd"));   // end date checked below
       if (error) return [] as OdRow[];
       return (data ?? []) as OdRow[];
     },
   });
-  const odFor = (userId: string | null, day: string): OdRow | undefined =>
-    !userId ? undefined : (odQ.data ?? []).find((o) => o.employee_id === userId && o.start_date <= day && (o.end_date ?? o.start_date) >= day);
+  const leavesFor = (userId: string | null, day: string): OdRow[] =>
+    !userId ? [] : (leaveQ.data ?? []).filter((o) => o.employee_id === userId && o.start_date <= day && (o.end_date ?? o.start_date) >= day);
+  const odFor = (userId: string | null, day: string): OdRow | undefined => leavesFor(userId, day).find(isOd);
+  /** a leave / permission / OD that explains a late punch-in or an early punch-out */
+  const coversLate = (r: AttendanceRow) => leavesFor(r.user_id, r.work_date).some((l) =>
+    l.leave_category === "late" || (isFullDay(l) && l.type !== "leave") || (l.is_half_day && l.half_day_period !== "PM")
+    || (!!l.start_time && !!r.punch_in && toMin(l.start_time) <= toMin(r.punch_in) + 15));
+  const coversEarly = (r: AttendanceRow) => leavesFor(r.user_id, r.work_date).some((l) =>
+    (isFullDay(l) && l.type !== "leave") || (l.is_half_day && l.half_day_period === "PM")
+    || (!!l.start_time && !!r.punch_out && toMin(l.start_time) >= toMin(r.punch_out) - 15));
+  // people on a full-day leave / OD / WFH with no punches that day (admins' daily view)
+  const leaveOnlyRows = useMemo<AttendanceRow[]>(() => {
+    if (!isAdminView || view !== "daily") return [];
+    const punched = new Set((dailyQ.data ?? []).map((r) => r.user_id).filter(Boolean));
+    const seen = new Set<string>();
+    return (leaveQ.data ?? [])
+      .filter((l) => l.start_date <= date && (l.end_date ?? l.start_date) >= date && !punched.has(l.employee_id))
+      .filter((l) => (seen.has(l.employee_id) ? false : (seen.add(l.employee_id), true)))
+      .map((l) => ({
+        company: null, employee_id: l.employee?.biometric_code ?? "—", user_id: l.employee_id,
+        employee_name: l.employee?.full_name ?? null, work_date: date, punch_in: null, punch_out: null,
+        total_hours: null, punch_count: 0, status: leaveLabel(l), source: "leave",
+      }) as AttendanceRow)
+      .filter(matches);
+  }, [leaveQ.data, dailyQ.data, isAdminView, view, date, search]);
+  const dailyList = useMemo(() => [...dailyRows, ...leaveOnlyRows], [dailyRows, leaveOnlyRows]);
   const weeklyRows = useMemo(() => (weeklyQ.data ?? []).filter(matches), [weeklyQ.data, search]);
   const monthlyRows = useMemo(() => (monthlyQ.data ?? []).filter(matches), [monthlyQ.data, search]);
   const dateRows = datesQ.data ?? [];
@@ -378,15 +402,18 @@ export default function AttendancePage() {
           { header: "Punch In", key: "in", width: 12 },
           { header: "Punch Out", key: "out", width: 12 },
           { header: "Hours", key: "total_hours", width: 10 },
+          { header: "Leave / OD / Permission", key: "leave", width: 30 },
           { header: "Late by", key: "late", width: 10 },
           { header: "Left early by", key: "early", width: 13 },
           { header: "Overtime (h)", key: "ot", width: 12 },
           { header: "Overtime from", key: "ot_from", width: 13 },
         ];
-        const rows = dailyRows.map((r) => ({ ...r, name: nameOf(r), in: fmtTime(r.punch_in),
+        const rows = dailyList.map((r) => ({ ...r, name: nameOf(r), in: r.source === "leave" ? r.status ?? "On leave" : fmtTime(r.punch_in),
+          leave: leavesFor(r.user_id, r.work_date).map((l) => [leaveLabel(l), odText(l)].filter(Boolean).join(" ")).join("; "),
+          late: coversLate(r) || !lateBy(r) ? "" : fmtMin(lateBy(r)), early: coversEarly(r) || !earlyBy(r) ? "" : fmtMin(earlyBy(r)),
           out: r.punch_out ? fmtTime(r.punch_out) : odFor(r.user_id, r.work_date) ? `On duty${odText(odFor(r.user_id, r.work_date)!) ? ` (${odText(odFor(r.user_id, r.work_date)!)})` : ""}` : "",
           ot: otOf(r) ? Math.round(otOf(r) * 100) / 100 : "", ot_from: otOf(r) ? otStart(r) : "",
-          late: lateBy(r) ? fmtMin(lateBy(r)) : "", early: earlyBy(r) ? fmtMin(earlyBy(r)) : "" }));
+        }));
         const label = isAdminView ? date : month;
         await exportRowsToExcel(`attendance-daily-${label}${company === "all" ? "" : "-" + company}`, "Daily", `Attendance — ${isAdminView ? fmtDate(date) : format(parseISO(monthStart), "MMMM yyyy")}`, cols, rows);
       } else if (view === "dates") {
@@ -540,12 +567,12 @@ export default function AttendancePage() {
         ) : activeQ.error ? (
           <p className="p-8 text-center text-sm text-destructive">{(activeQ.error as Error).message}</p>
         ) : view === "daily" ? (
-          dailyRows.length === 0 ? <Empty /> : (
+          dailyList.length === 0 ? <Empty /> : (
             <>
             {/* Phone: one card per row */}
             <ul className="md:hidden divide-y divide-border">
-              {dailyRows.map((r) => (
-                <li key={r.employee_id + r.work_date} className="px-4 py-3">
+              {dailyList.map((r) => (
+                <li key={r.employee_id + r.work_date + (r.user_id ?? "")} className="px-4 py-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-ink-primary truncate">
@@ -553,15 +580,18 @@ export default function AttendancePage() {
                         {isAdminView && company === "all" && <CompanyBadge c={r.company} />}
                       </p>
                       {isAdminView && <p className="text-xs text-ink-muted">ID {r.employee_id}</p>}
+                      {r.source !== "leave" && <LeaveChips leaves={leavesFor(r.user_id, r.work_date)} />}
                     </div>
                     <span className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-ink-primary tabular-nums">{fmtHours(r.total_hours)}</span>
                   </div>
-                  {r.source === "register" ? (
+                  {r.source === "leave" ? (
+                    <p className="mt-2"><LeaveDayBadge leaves={leavesFor(r.user_id, r.work_date)} /></p>
+                  ) : r.source === "register" ? (
                     <p className="mt-2"><RegisterBadge status={r.status} /></p>
                   ) : (
                   <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span><span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span><LateTag min={lateBy(r)} label="Late" /></div>
-                    <div className="rounded-lg bg-muted px-2.5 py-1.5"><span className="text-ink-muted">Out </span>{r.punch_out ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_out)}</span> : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={earlyBy(r)} label="Left early" /></div>
+                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span><span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span><LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></div>
+                    <div className="rounded-lg bg-muted px-2.5 py-1.5"><span className="text-ink-muted">Out </span>{r.punch_out ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_out)}</span> : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></div>
                   </div>
                   )}
                   {otOf(r) > 0 && (
@@ -577,16 +607,18 @@ export default function AttendancePage() {
                 <Th>Punch In</Th><Th>Punch Out</Th><Th>Hours</Th><Th>Overtime</Th>
               </tr></thead>
               <tbody>
-                {dailyRows.map((r) => (
-                  <tr key={r.employee_id + r.work_date} className="border-b border-border last:border-0 hover:bg-muted/40">
+                {dailyList.map((r) => (
+                  <tr key={r.employee_id + r.work_date + (r.user_id ?? "")} className="border-b border-border last:border-0 hover:bg-muted/40">
                     {isAdminView
-                      ? <><Td className="text-ink-muted">{r.employee_id}</Td><Td className="font-medium text-ink-primary">{nameOf(r)}{company === "all" && <CompanyBadge c={r.company} />}</Td></>
-                      : <Td className="font-medium text-ink-primary">{fmtDate(r.work_date)}</Td>}
-                    {r.source === "register" ? (
+                      ? <><Td className="text-ink-muted">{r.employee_id}</Td><Td className="font-medium text-ink-primary">{nameOf(r)}{company === "all" && <CompanyBadge c={r.company} />}{r.source !== "leave" && <LeaveChips leaves={leavesFor(r.user_id, r.work_date)} />}</Td></>
+                      : <Td className="font-medium text-ink-primary">{fmtDate(r.work_date)}{r.source !== "leave" && <LeaveChips leaves={leavesFor(r.user_id, r.work_date)} />}</Td>}
+                    {r.source === "leave" ? (
+                      <td colSpan={2} className="px-3 sm:px-4 py-3"><LeaveDayBadge leaves={leavesFor(r.user_id, r.work_date)} /></td>
+                    ) : r.source === "register" ? (
                       <td colSpan={2} className="px-3 sm:px-4 py-3"><RegisterBadge status={r.status} /></td>
                     ) : (<>
-                    <Td>{fmtTime(r.punch_in)}<LateTag min={lateBy(r)} label="Late" /></Td>
-                    <Td>{r.punch_out ? fmtTime(r.punch_out) : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={earlyBy(r)} label="Left early" /></Td>
+                    <Td>{fmtTime(r.punch_in)}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></Td>
+                    <Td>{r.punch_out ? fmtTime(r.punch_out) : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></Td>
                     </>)}
                     <Td>{fmtHours(r.total_hours)}</Td>
                     <Td><OtCell r={r} /></Td>
@@ -781,7 +813,47 @@ function RegisterBadge({ status }: { status?: string | null }) {
     </span>
   );
 }
-type OdRow = { employee_id: string; start_date: string; end_date: string | null; is_half_day: boolean | null; half_day_period: string | null; start_time: string | null; end_time: string | null };
+type OdRow = {
+  employee_id: string; start_date: string; end_date: string | null; is_half_day: boolean | null; half_day_period: string | null;
+  start_time: string | null; end_time: string | null; type?: string | null; leave_category?: string | null;
+  employee?: { full_name: string | null; biometric_code: string | null } | null;
+};
+const isOd = (l: OdRow) => l.type === "on_duty" || l.leave_category === "on_duty";
+const isFullDay = (l: OdRow) => !l.is_half_day && !l.start_time;
+const LEAVE_NAMES: Record<string, string> = {
+  casual_leave: "Casual leave", sick_leave: "Sick leave", on_duty: "On duty", work_from_home: "Work from home",
+  unauthorised_leave: "Unauthorised leave", late: "Late (approved)", permission: "Permission", annual: "Annual leave",
+  sick: "Sick leave", emergency: "Emergency leave", unpaid: "Unpaid leave", other: "Leave",
+};
+function leaveLabel(l: OdRow) {
+  if (isOd(l)) return "On duty";
+  if (l.type === "permission") return "Permission";
+  const c = l.leave_category ?? "";
+  return LEAVE_NAMES[c] ?? (c ? c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase()) : "Leave");
+}
+/** small chips under the name: "Permission 9:00 AM – 10:30 AM · 1h 30m", "Casual leave · morning" */
+function LeaveChips({ leaves }: { leaves: OdRow[] }) {
+  if (!leaves.length) return null;
+  return (
+    <span className="mt-1 flex flex-wrap gap-1">
+      {leaves.map((l, i) => {
+        const t = odText(l);
+        const tone = isOd(l) ? "bg-primary/10 text-primary" : l.type === "permission" ? "bg-warning/15 text-warning" : "bg-success/10 text-success";
+        return <span key={i} className={`rounded-pill px-2 py-0.5 text-[10.5px] font-semibold ${tone}`}>{leaveLabel(l)}{t ? ` · ${t}` : ""}</span>;
+      })}
+    </span>
+  );
+}
+/** a day with no punches but an approved full-day leave / OD / WFH */
+function LeaveDayBadge({ leaves }: { leaves: OdRow[] }) {
+  const l = leaves[0];
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs">
+      <span className={`rounded-pill px-2 py-0.5 font-semibold ${l && isOd(l) ? "bg-primary/10 text-primary" : "bg-success/10 text-success"}`}>{l ? leaveLabel(l) : "On leave"}</span>
+      <span className="text-ink-muted">from Leaves · no punches</span>
+    </span>
+  );
+}
 /** "PM", "4:51 PM – 6:00 PM" or "" (full day) */
 function odText(o: OdRow) {
   if (o.start_time && o.end_time) return rangeLabel(o.start_time, o.end_time);   // e.g. 8:00 PM – 1:00 AM (next day) · 5h
