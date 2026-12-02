@@ -56,7 +56,7 @@ export default function AnnouncementsPage() {
       });
       if (error) throw error;
     },
-    onSuccess: () => { toast.success("Announcement sent — it pops up for everyone now"); setTitle(""); setMessage(""); setUntil(""); refresh(); },
+    onSuccess: () => { toast.success("Announcement sent — it pops up for everyone, and goes out as a notification, e-mail and phone push"); setTitle(""); setMessage(""); setUntil(""); refresh(); },
     onError: (e: any) => toast.error(/announcements/.test(e?.message ?? "") ? "Run TRILO_announcements.sql first" : e?.message ?? "Could not send"),
   });
   const toggle = useMutation({
