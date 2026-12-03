@@ -5,7 +5,7 @@
 //  20260926000001_add_attendance.sql). Admins/managers see everyone;
 //  employees see only their own rows (enforced by RLS).
 // ─────────────────────────────────────────────────────────────────────────────
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { rangeLabel } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion } from "framer-motion";
@@ -474,9 +474,12 @@ export default function AttendancePage() {
   return (
     <AnimatedPage>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <h1 className="font-heading text-2xl sm:text-[28px] font-bold text-ink-primary">
-          {isAdminView ? "Attendance" : "My Attendance"}
-        </h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-heading text-2xl sm:text-[28px] font-bold text-ink-primary">
+            {isAdminView ? "Attendance" : "My Attendance"}
+          </h1>
+          {isAdminView && <MachineStatus />}
+        </div>
         <div className="flex flex-wrap gap-2">
           {isStrictAdmin && (
             <Button size="sm" variant="outline" onClick={() => setShowImport(true)}>
@@ -1204,5 +1207,60 @@ function ImportPunchesDialog({ onClose }: { onClose: () => void }) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ── Attendance machine connection light (admins) ─────────────────────────────
+// The eSSL receiver records each time the machine checks in (about every minute).
+// Green = seen in the last 3 minutes; red = no contact (power / internet / machine off).
+function MachineStatus() {
+  const q = useQuery({
+    queryKey: ["device-status"],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any)
+        .from("device_status").select("sn, last_seen, last_punch_at")
+        .order("last_seen", { ascending: false }).limit(1);
+      if (error) throw error;
+      return (data?.[0] ?? null) as { sn: string; last_seen: string | null; last_punch_at: string | null } | null;
+    },
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 30_000); return () => clearInterval(t); }, []);
+  if (q.isLoading || q.isError) return null;
+
+  const seen = q.data?.last_seen ? new Date(q.data.last_seen) : null;
+  const mins = seen ? Math.floor((Date.now() - seen.getTime()) / 60000) : null;
+  const online = mins !== null && mins < 3;
+  const ago = (d: Date) => {
+    const m = Math.floor((Date.now() - d.getTime()) / 60000);
+    if (m < 1) return "just now";
+    if (m < 60) return `${m} min ago`;
+    if (m < 60 * 24) return `${Math.floor(m / 60)} h ago`;
+    return format(d, "d MMM, h:mm a");
+  };
+  const title = [
+    q.data?.sn ? `Machine ${q.data.sn}` : "Attendance machine",
+    seen ? `Last contact: ${format(seen, "d MMM yyyy, h:mm:ss a")}` : "No contact recorded yet",
+    q.data?.last_punch_at ? `Last punch received: ${format(new Date(q.data.last_punch_at), "d MMM, h:mm a")}` : "",
+  ].filter(Boolean).join("\n");
+
+  return (
+    <span
+      title={title}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+        online
+          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
+      }`}
+    >
+      <span className="relative flex h-2 w-2">
+        {online && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />}
+        <span className={`relative inline-flex h-2 w-2 rounded-full ${online ? "bg-emerald-500" : "bg-red-500"}`} />
+      </span>
+      {online ? "Machine online" : "Machine offline"}
+      {!online && seen && <span className="font-normal opacity-80">· last seen {ago(seen)}</span>}
+    </span>
   );
 }
