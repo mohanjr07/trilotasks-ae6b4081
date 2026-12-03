@@ -60,10 +60,17 @@ function fmtTime(t: string | null | undefined) {
   const ampm = h >= 12 ? "PM" : "AM";
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${ampm}`;
 }
-/** Office timing: 9:00 AM – 6:00 PM (grace till 9:30), and 8:30 AM – 5:30 PM (grace till 9:00) from 1 Dec 2026. */
-const NEW_SHIFT_FROM = "2026-12-01";
+/** Office timing: 9:00 AM – 6:00 PM (grace till 9:30), and 8:30 AM – 5:30 PM (grace till 9:00) from 7 Dec 2026. */
+const NEW_SHIFT_FROM = "2026-12-07";
 const shiftFor = (date: string) => (date >= NEW_SHIFT_FROM ? { start: 8 * 60 + 30, end: 17 * 60 + 30 } : { start: 9 * 60, end: 18 * 60 });
 const toMin = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+/** Only one punch that day and it is in the afternoon/evening → it is a punch-OUT (morning punch missing). */
+const LONE_OUT_FROM_MIN = 14 * 60;
+function fixLonePunch<T extends { punch_in: string | null; punch_out: string | null; punch_count?: number | null; source?: string | null }>(r: T): T {
+  if (r.source === "register" || r.source === "leave" || !r.punch_in || r.punch_out) return r;
+  if ((r.punch_count ?? 1) > 1 || toMin(r.punch_in) < LONE_OUT_FROM_MIN) return r;
+  return { ...r, punch_in: null, punch_out: r.punch_in };
+}
 const minToTime = (t: number) => fmtTime(`${Math.floor(t / 60) % 24}:${String(t % 60).padStart(2, "0")}`);
 const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim() : `${m}m`);
 type DayRow = { employee_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null };
@@ -194,7 +201,7 @@ export default function AttendancePage() {
         : q.eq("user_id", user!.id).gte("work_date", monthStart).lte("work_date", monthEnd).order("work_date", { ascending: false });
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as AttendanceRow[];
+      return ((data ?? []) as AttendanceRow[]).map(fixLonePunch);
     },
   });
 
@@ -370,13 +377,13 @@ export default function AttendancePage() {
     }
     if (view === "daily") {
       const r = rows as AttendanceRow[];
-      const complete = r.filter((x) => x.punch_out || x.source === "register" || odFor(x.user_id, x.work_date)).length;
+      const complete = r.filter((x) => (x.punch_in && x.punch_out) || x.source === "register" || x.source === "leave" || (x.punch_in && odFor(x.user_id, x.work_date))).length;
       const withHours = r.filter((x) => x.total_hours !== null);
       const avg = withHours.length ? withHours.reduce((s, x) => s + Number(x.total_hours), 0) / withHours.length : 0;
       return [
         { title: isAdminView ? "Present" : "Days present", value: r.length, icon: Users },
         { title: "Punched in & out", value: complete, icon: CheckCircle2 },
-        { title: "Missing punch-out", value: r.length - complete, icon: AlertTriangle, warn: true },
+        { title: "Missing punch", value: r.length - complete, icon: AlertTriangle, warn: true },
         { title: "Avg hours", value: Math.round(avg), icon: Clock, sub: fmtHours(avg) },
       ];
     }
@@ -593,7 +600,7 @@ export default function AttendancePage() {
                     <p className="mt-2"><RegisterBadge status={r.status} /></p>
                   ) : (
                   <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span><span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span><LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></div>
+                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span>{r.punch_in ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span> : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></div>
                     <div className="rounded-lg bg-muted px-2.5 py-1.5"><span className="text-ink-muted">Out </span>{r.punch_out ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_out)}</span> : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></div>
                   </div>
                   )}
@@ -620,7 +627,7 @@ export default function AttendancePage() {
                     ) : r.source === "register" ? (
                       <td colSpan={2} className="px-3 sm:px-4 py-3"><RegisterBadge status={r.status} /></td>
                     ) : (<>
-                    <Td>{fmtTime(r.punch_in)}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></Td>
+                    <Td>{r.punch_in ? fmtTime(r.punch_in) : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></Td>
                     <Td>{r.punch_out ? fmtTime(r.punch_out) : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></Td>
                     </>)}
                     <Td>{fmtHours(r.total_hours)}</Td>
@@ -1005,7 +1012,7 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
         if (co !== "all") q = q.eq("company", co);
         const { data, error } = await q;
         if (error) throw error;
-        all.push(...((data ?? []) as AttendanceRow[]));
+        all.push(...((data ?? []) as AttendanceRow[]).map(fixLonePunch));
         if (!data || data.length < 1000) break;
       }
       if (all.length === 0) { toast.error("No attendance in that range"); return; }
