@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AutoTextarea } from "@/components/ui/auto-textarea";
 import { toast } from "sonner";
-import { PRODUCTION_EMAIL, headingOf, rowBills, rowHasData, ROW_BILLS, approverFor, approverChoices, needsApproval, emptyFormData, schemaForTitle, columnTotal, money, type FormData, type FormField } from "@/lib/formSchemas";
+import { PRODUCTION_EMAIL, headingOf, rowBills, rowHasData, ROW_BILLS, ROW_PROJECT_ID, approverFor, approverChoices, needsApproval, emptyFormData, schemaForTitle, columnTotal, money, type FormData, type FormField } from "@/lib/formSchemas";
 import { useFormPeople } from "@/lib/useFormPeople";
 import type { FormRequestRow } from "@/components/FormDocument";
 
@@ -404,6 +404,9 @@ export default function FormRequestDialog({
                     </button>
                   </>)}
                 </div>
+                {t.columns.some((c) => c.type === "project") && (
+                  <p className="-mt-1 mb-2 text-[11px] text-primary">Pick a project on each row — once this claim is approved, every row with a project is added to Payments under that project, with its bill.</p>
+                )}
                 {t.excelImport && (
                   <p className="-mt-1 mb-2 text-[11px] text-ink-muted">Upload your expense sheet (.xlsx or .csv) — the rows and details like Name / Claim Month are filled in automatically. Use “Template” for a ready sheet.</p>
                 )}
@@ -441,6 +444,19 @@ export default function FormRequestDialog({
                               <div className="min-h-9 flex items-center rounded-md bg-muted px-3 py-1.5 text-sm text-ink-primary">{r[c.key] || "—"}</div>
                             ) : c.compute ? (
                               <div className="h-9 flex items-center rounded-md bg-muted px-3 text-sm text-ink-primary">{c.compute(r) || "—"}</div>
+                            ) : c.type === "project" ? (
+                              <select aria-label="Project" value={r[ROW_PROJECT_ID] || allProjects.find((p) => p.name === r[c.key])?.id || (r[c.key] ? "__missing" : "")}
+                                onChange={(e) => {
+                                  const id = e.target.value;
+                                  if (id === "__missing") return;
+                                  setCell(t.key, i, ROW_PROJECT_ID, id);
+                                  setCell(t.key, i, c.key, allProjects.find((p) => p.id === id)?.name ?? "");
+                                }}
+                                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
+                                <option value="">No project</option>
+                                {r[c.key] && !r[ROW_PROJECT_ID] && !allProjects.some((p) => p.name === r[c.key]) && <option value="__missing">{r[c.key]} (not found — pick again)</option>}
+                                {allProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                              </select>
                             ) : c.type === "select" ? (
                               <select value={r[c.key] ?? ""} onChange={(e) => setCell(t.key, i, c.key, e.target.value)}
                                 className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">

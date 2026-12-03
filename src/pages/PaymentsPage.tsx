@@ -23,6 +23,7 @@ import { openFileLink } from "@/lib/nativeFiles";
 import { POEditDialog, usePurchaseOrders } from "@/components/PurchaseOrders";
 import PaymentPOSplitDialog from "@/components/PaymentPOSplitDialog";
 import { usePaymentPOSplits } from "@/components/POShares";
+import { billLocation, hasBillFile } from "@/lib/paymentBills";
 
 const BUCKET = "payment-bills";
 
@@ -145,7 +146,8 @@ export default function PaymentsPage() {
   const openBill = async (path: string) => {
     try {
       await openFileLink(async () => {
-        const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 300);
+        const loc = billLocation(path);
+        const { data, error } = await supabase.storage.from(loc.bucket).createSignedUrl(loc.path, 300);
         if (error) throw error;
         return data.signedUrl;
       });
@@ -246,7 +248,7 @@ export default function PaymentsPage() {
       const { data, error } = await supabase.from("payment_requests").delete().eq("id", r.id).select("id");
       if (error) throw error;
       if (!data?.length) throw new Error("not allowed (run the admin-delete SQL in Supabase)");
-      const paths = [r.bill_path, ...(r.extra_bills ?? []).map((b) => b.path)].filter((x) => x && !x.startsWith("imported/"));
+      const paths = [r.bill_path, ...(r.extra_bills ?? []).map((b) => b.path)].filter((x) => hasBillFile(x) && !x.startsWith("form-attachments:"));   // the claim's bills stay with the form
       if (paths.length) await supabase.storage.from(BUCKET).remove(paths).catch(() => {});
     },
     onSuccess: () => {
@@ -567,7 +569,7 @@ export default function PaymentsPage() {
                   )}
                 </div>
 
-                {!imported(selected) && [{ path: selected.bill_path, name: selected.bill_name ?? "Bill" }, ...(selected.extra_bills ?? [])].map((b, i, all) => (
+                {!imported(selected) && [{ path: selected.bill_path, name: selected.bill_name ?? "Bill" }, ...(selected.extra_bills ?? [])].filter((b) => hasBillFile(b.path)).map((b, i, all) => (
                   <button
                     key={b.path}
                     onClick={() => openBill(b.path)}

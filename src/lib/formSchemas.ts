@@ -21,7 +21,7 @@ export type FormField = {
 export type TableColumn = {
   key: string;
   label: string;
-  type?: "text" | "number" | "date" | "select";
+  type?: "text" | "number" | "date" | "select" | "project";   // "project": pick a project (name in the cell, id in row.__project_id)
   options?: string[];
   width?: string;          // e.g. "30%" in the printed copy
   readOnly?: boolean;      // fixed text (e.g. the document name in a checklist)
@@ -103,6 +103,8 @@ const num = (v: string | undefined) => {
 export const money = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** Bills attached to one table row (kept as JSON in row.__bills). */
 export const ROW_BILLS = "__bills";
+/** Project chosen on a table row (id); the cell itself keeps the project name for the printed copy. */
+export const ROW_PROJECT_ID = "__project_id";
 export function rowBills(r: Record<string, string> | undefined): Array<{ path: string; name: string; size?: number }> {
   try { const v = JSON.parse(r?.[ROW_BILLS] || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
 }
@@ -283,8 +285,9 @@ export const FORM_SCHEMAS: FormSchema[] = [
       columns: [
         { key: "date", label: "Date", type: "date", width: "11%" },
         { key: "category", label: "Category", width: "11%" },
-        { key: "description", label: "Description / Purpose", width: "18%" },
-        { key: "vendor", label: "Vendor", width: "11%" },
+        { key: "description", label: "Description / Purpose", width: "15%" },
+        { key: "project", label: "Project", type: "project", width: "11%" },   // after approval the row goes to Payments under this project
+        { key: "vendor", label: "Vendor", width: "9%" },
         { key: "mode", label: "Payment Mode", type: "select", options: ["Cash", "UPI", "Card", "Bank Transfer", "Company Account"], width: "10%" },
         { key: "bill_no", label: "Bill / Invoice no", width: "10%" },
         { key: "amount", label: "Amount", type: "number", width: "9%" },

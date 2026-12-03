@@ -15,6 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { toast } from "sonner";
 
 const BUCKET = "payment-bills";
+import { billLocation, hasBillFile } from "@/lib/paymentBills";
 const ACCOUNT_LABEL: Record<string, string> = { cash: "Cash", expense: "Expense account", chennai: "Chennai account", bangalore: "Bangalore account" };
 /** Non-admins who can see project expense tracking (view only). Keep in sync with is_expense_viewer() in the database. */
 export const EXPENSE_VIEWER_EMAILS = ["hari@triloautomation.com", "anu@triloautomation.com"];
@@ -174,7 +175,8 @@ async function exportExpensesExcel(projects: Proj[], rows: Row[], names: Record<
 async function openFile(path: string) {
   try {
     await openFileLink(async () => {
-      const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 300);
+      const loc = billLocation(path);
+      const { data, error } = await supabase.storage.from(loc.bucket).createSignedUrl(loc.path, 300);
       if (error) throw error;
       return data.signedUrl;
     });
@@ -320,7 +322,7 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
                     {poNumber?.(r.po_id) && (
                       <span className="rounded-full bg-accent-light px-2 py-0.5 text-[11px] font-semibold text-primary">PO {poNumber(r.po_id)}</span>
                     )}
-                    {!isImported(r) && [r.bill_path, ...(r.extra_bills ?? []).map((b) => b.path)].map((path, i, all) => (
+                    {!isImported(r) && [r.bill_path, ...(r.extra_bills ?? []).map((b) => b.path)].filter(hasBillFile).map((path, i, all) => (
                       <button key={path} type="button" onClick={() => openFile(path)}
                         className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-ink-secondary hover:bg-muted">
                         <FileText className="h-3 w-3" /> {all.length > 1 ? `Bill ${i + 1}` : "Bill"}
