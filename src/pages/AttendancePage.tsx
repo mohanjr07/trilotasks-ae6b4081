@@ -10,7 +10,7 @@ import { rangeLabel } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format, startOfWeek, addDays, parseISO } from "date-fns";
+import { format, startOfWeek, addDays, parseISO, getDay, eachDayOfInterval } from "date-fns";
 import {
   Search, Users, CheckCircle2, AlertTriangle, Clock, FileSpreadsheet, Link2, Fingerprint,
   ChevronLeft, ChevronRight, Upload,
@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { exportRowsToExcel, ExportColumn } from "@/lib/attendanceExport";
+import { exportRowsToExcel, ExportColumn, exportWorkbook, sheetSafeName, ExportSheet } from "@/lib/attendanceExport";
 import { canSeeAttendance } from "@/lib/attendanceAccess";
 
 // New tables/views aren't in the generated Supabase types yet.
@@ -1015,26 +1015,106 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
         all.push(...((data ?? []) as AttendanceRow[]).map(fixLonePunch));
         if (!data || data.length < 1000) break;
       }
-      if (all.length === 0) { toast.error("No attendance in that range"); return; }
-      const rows = all
-        .map((r) => ({
-          ...r,
-          name: nameOf(r),
-          date: format(parseISO(r.work_date), "dd-MM-yyyy"),
-          day: format(parseISO(r.work_date), "EEE"),
-          in: fmtTime(r.punch_in),
-          out: fmtTime(r.punch_out),
-        }))
-        .sort((a, b) => a.work_date.localeCompare(b.work_date) || a.name.localeCompare(b.name));
-      const cols: ExportColumn[] = [
-        { header: "Date", key: "date", width: 13 }, { header: "Day", key: "day", width: 7 },
-        { header: "Employee ID", key: "employee_id", width: 12 }, { header: "Name", key: "name", width: 26 },
-        { header: "Company", key: "company", width: 10 },
-        { header: "Punch In", key: "in", width: 12 }, { header: "Punch Out", key: "out", width: 12 },
-        { header: "Hours", key: "total_hours", width: 10 },
-      ];
-      const title = `Attendance — ${format(parseISO(from), "d MMM")} to ${format(parseISO(to), "d MMM yyyy")}${co === "all" ? "" : " (" + co + ")"}`;
-      await exportRowsToExcel(`attendance-${from}-to-${to}${co === "all" ? "" : "-" + co}`, "Attendance", title, cols, rows);
+      // approved leaves / OD / permission in the range
+      const { data: lv } = await (supabase as any).from("leave_requests")
+        .select("employee_id, start_date, end_date, is_half_day, half_day_period, start_time, end_time, type, leave_category, employee:profiles!leave_requests_employee_id_fkey(full_name, biometric_code)")
+        .eq("status", "approved").is("reverted_at", null)
+        .lte("start_date", to).gte("start_date", format(addDays(parseISO(from), -62), "yyyy-MM-dd"));
+      const leaves = ((lv ?? []) as (OdRow & { employee_id: string })[]).filter((l) => (l.end_date ?? l.start_date) >= from);
+
+      // everyone with punches in the range (+ every linked employee when exporting all companies)
+      type Person = { id: string; name: string; company: string | null; userId: string | null };
+      const people = new Map<string, Person>();
+      for (const r of all) if (!people.has(r.employee_id)) people.set(r.employee_id, { id: r.employee_id, name: nameOf(r), company: r.company, userId: r.user_id });
+      const { data: profs } = await (supabase as any).from("profiles").select("id, full_name, biometric_code, is_active").not("biometric_code", "is", null);
+      for (const p of (profs ?? []) as { id: string; full_name: string | null; biometric_code: string; is_active: boolean | null }[]) {
+        const e = people.get(p.biometric_code);
+        if (e) { e.userId = e.userId ?? p.id; if (p.full_name && e.name.startsWith("ID ")) e.name = p.full_name; }
+        else if (co === "all" && p.is_active !== false) people.set(p.biometric_code, { id: p.biometric_code, name: p.full_name || `ID ${p.biometric_code}`, company: null, userId: p.id });
+      }
+      if (people.size === 0) { toast.error("No attendance in that range"); return; }
+
+      const byKey = new Map(all.map((r) => [`${r.employee_id}|${r.work_date}`, r]));
+      const days = eachDayOfInterval({ start: parseISO(from), end: parseISO(to) }).map((d) => format(d, "yyyy-MM-dd"));
+      const range = `${format(parseISO(from), "d MMM yyyy")} to ${format(parseISO(to), "d MMM yyyy")}`;
+      const used = new Set<string>(["summary"]);
+      const summaryRows: Record<string, unknown>[] = [];
+      const sheets: ExportSheet[] = [];
+
+      for (const p of [...people.values()].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))) {
+        const ot = hasOvertime(p.id);
+        const leavesOn = (d: string) => leaves.filter((l) =>
+          (l.employee_id === p.userId || l.employee?.biometric_code === p.id) && l.start_date <= d && (l.end_date ?? l.start_date) >= d);
+        let present = 0, absent = 0, onLeave = 0, missing = 0, lateDays = 0, hours = 0, otHours = 0;
+        const rows = days.map((d) => {
+          const r = byKey.get(`${p.id}|${d}`);
+          const lvs = leavesOn(d);
+          const leaveText = lvs.map((l) => leaveLabel(l) + (odText(l) ? ` (${odText(l)})` : "")).join(", ");
+          let status = "", fill: string | undefined;
+          if (r?.source === "register") {
+            const a = /^a(bsent)?$/i.test((r.status ?? "").trim());
+            status = r.status || "Present"; if (a) { absent++; fill = "red"; } else present++;
+          } else if (r && r.punch_in && r.punch_out) { status = "Present"; present++; }
+          else if (r && (r.punch_in || r.punch_out)) {
+            present++;
+            if (r.punch_in && lvs.some(isOd)) status = "Present · OD";
+            else { status = r.punch_in ? "No punch-out" : "No punch-in"; fill = "amber"; missing++; }
+          } else if (lvs.length) { status = leaveLabel(lvs[0]); fill = isOd(lvs[0]) ? "blue" : "green"; onLeave++; }
+          else if (getDay(parseISO(d)) === 0) { status = "Sunday"; fill = "grey"; }
+          else { status = "Absent"; fill = "red"; absent++; }
+          const covered = (l: OdRow) => l.leave_category === "late" || (isFullDay(l) && l.type !== "leave") || (!!l.is_half_day && l.half_day_period !== "PM")
+            || (!!l.start_time && !!r?.punch_in && toMin(l.start_time) <= toMin(r.punch_in) + 15);
+          const coveredOut = (l: OdRow) => (isFullDay(l) && l.type !== "leave") || (!!l.is_half_day && l.half_day_period === "PM")
+            || (!!l.start_time && !!r?.punch_out && toMin(l.start_time) >= toMin(r.punch_out) - 15);
+          const late = r && !lvs.some(covered) ? lateBy(r) : 0;
+          const early = r && !lvs.some(coveredOut) ? earlyBy(r) : 0;
+          const o = r ? otOf(r) : 0;
+          if (late) lateDays++;
+          if (r?.total_hours) hours += Number(r.total_hours);
+          otHours += o;
+          return {
+            date: format(parseISO(d), "dd-MM-yyyy"), day: format(parseISO(d), "EEE"),
+            in: r?.punch_in ? fmtTime(r.punch_in) : "", out: r?.punch_out ? fmtTime(r.punch_out) : "",
+            hours: r?.total_hours ? fmtHours(r.total_hours) : "",
+            late: late ? fmtMin(late) : "", early: early ? fmtMin(early) : "", ot: o > 0 ? fmtHours(o) : "",
+            status, leave: leaveText, _fill: fill,
+          };
+        });
+        const sheetName = sheetSafeName(`${p.id} ${p.name}`, used);
+        const cols: ExportColumn[] = [
+          { header: "Date", key: "date", width: 12 }, { header: "Day", key: "day", width: 7 },
+          { header: "Punch In", key: "in", width: 11 }, { header: "Punch Out", key: "out", width: 11 },
+          { header: "Hours", key: "hours", width: 10 }, { header: "Late by", key: "late", width: 10 },
+          { header: "Left early", key: "early", width: 10 },
+          ...(ot ? [{ header: "Overtime", key: "ot", width: 10 }] : []),
+          { header: "Status", key: "status", width: 16 }, { header: "Leave / OD / Permission", key: "leave", width: 34 },
+        ];
+        sheets.push({
+          name: sheetName, columns: cols, rows,
+          title: `${p.name} (ID ${p.id})`,
+          subtitle: `${range}${p.company ? " · " + p.company : ""} · Present ${present} · Absent ${absent} · Leave/OD ${onLeave} · Late ${lateDays}`,
+          totals: { date: "TOTAL", hours: fmtHours(hours), late: `${lateDays} day${lateDays === 1 ? "" : "s"}`, ot: otHours ? fmtHours(otHours) : "",
+                    status: `P ${present} · A ${absent} · L ${onLeave}` },
+        });
+        summaryRows.push({
+          id: p.id, name: p.name, company: p.company ?? "", present, absent, leave: onLeave, missing, late: lateDays,
+          hours: fmtHours(hours), ot: ot ? fmtHours(otHours) : "", _link: sheetName,
+        });
+      }
+      const summary: ExportSheet = {
+        name: "Summary",
+        title: `Attendance summary — ${range}${co === "all" ? "" : " (" + co + ")"}`,
+        subtitle: "Click an ID to open that employee's sheet. Each sheet lists every day with punch in / out, hours, late, leave and status.",
+        columns: [
+          { header: "ID", key: "id", width: 9 }, { header: "Name", key: "name", width: 26 }, { header: "Company", key: "company", width: 10 },
+          { header: "Present", key: "present", width: 9 }, { header: "Absent", key: "absent", width: 9 },
+          { header: "Leave / OD", key: "leave", width: 10 }, { header: "Missing punch", key: "missing", width: 10 },
+          { header: "Late days", key: "late", width: 9 }, { header: "Total hours", key: "hours", width: 12 },
+          { header: "Overtime", key: "ot", width: 10 },
+        ],
+        rows: summaryRows,
+      };
+      await exportWorkbook(`attendance-${from}-to-${to}${co === "all" ? "" : "-" + co}`, [summary, ...sheets]);
       toast.success("Excel downloaded");
       onClose();
     } catch (e: any) {
@@ -1049,7 +1129,7 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Export date range</DialogTitle>
-          <DialogDescription>Every day's punch in / out for each employee.</DialogDescription>
+          <DialogDescription>One Excel file: a Summary sheet, then a sheet for each employee with their daily attendance.</DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">
           <label className="text-sm text-ink-secondary">From
