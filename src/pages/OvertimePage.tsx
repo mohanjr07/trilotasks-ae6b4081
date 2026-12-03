@@ -172,13 +172,16 @@ export default function OvertimePage() {
     onError: (e: any) => toast.error("Could not reject: " + (e?.message ?? "")),
   });
 
+  // delete one or many entries: admins any entry; the person who entered it while it's still waiting for approval
   const remove = useMutation({
-    mutationFn: async (id: string) => {
-      const { data, error } = await (supabase as any).from("overtime_entries").delete().eq("id", id).select("id");
+    mutationFn: async (ids: string | string[]) => {
+      const list = Array.isArray(ids) ? ids : [ids];
+      const { data, error } = await (supabase as any).from("overtime_entries").delete().in("id", list).select("id");
       if (error) throw error;
       if (!data?.length) throw new Error("not allowed");
+      return data.length as number;
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["overtime"] }); toast.success("Entry removed"); },
+    onSuccess: (n) => { qc.invalidateQueries({ queryKey: ["overtime"] }); setPicked(new Set()); toast.success(n === 1 ? "Entry deleted" : `${n} entries deleted`); },
     onError: (e: any) => toast.error("Could not remove: " + (e?.message ?? "")),
   });
 
@@ -196,6 +199,8 @@ export default function OvertimePage() {
   const pendingCount = anuOnly ? 0 : entries.filter(isPendingOt).length;
   const rejectedCount = anuOnly ? 0 : entries.filter((e) => !!e.rejected_at).length;
   const pendingPicked = Array.from(picked).filter((id) => entries.find((e) => e.id === id && isPendingOt(e)));
+  const canDelete = (e: { created_by?: string | null; verified_at?: string | null }) => isAdmin || (!!user?.id && e.created_by === user.id && !e.verified_at);
+  const deletePicked = Array.from(picked).filter((id) => entries.find((e) => e.id === id && canDelete(e)));
   const togglePick = (id: string) => setPicked((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   if (!allowed) {
@@ -229,6 +234,12 @@ export default function OvertimePage() {
           {canApprove && pendingPicked.length > 0 && (
             <Button variant="outline" className="gap-1.5" disabled={verify.isPending} onClick={() => verify.mutate(pendingPicked)}>
               <ShieldCheck className="h-4 w-4" /> Approve selected ({pendingPicked.length})
+            </Button>
+          )}
+          {deletePicked.length > 0 && (
+            <Button variant="outline" className="gap-1.5 text-destructive hover:text-destructive" disabled={remove.isPending}
+              onClick={() => { if (window.confirm(`Delete ${deletePicked.length} overtime ${deletePicked.length === 1 ? "entry" : "entries"}? This can't be undone.`)) remove.mutate(deletePicked); }}>
+              <Trash2 className="h-4 w-4" /> Delete selected ({deletePicked.length})
             </Button>
           )}
           {canExport && (
@@ -294,7 +305,7 @@ export default function OvertimePage() {
                 <div className="divide-y divide-border">
                   {rows.map((r) => (
                     <div key={r.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                      {canApprove && isPendingOt(r) && (
+                      {((canApprove && isPendingOt(r)) || canDelete(r)) && (
                         <input type="checkbox" className="h-4 w-4 accent-primary" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} aria-label="Select" />
                       )}
                       <div className="min-w-0 flex-1 max-sm:basis-[calc(100%-2rem)]">
@@ -337,9 +348,9 @@ export default function OvertimePage() {
                       ) : (
                         <span className="text-xs text-warning min-w-[110px] text-right">Waiting for Hari's approval</span>
                       )}
-                      {isAdmin && (
-                        <button onClick={() => { if (window.confirm(`Remove ${nameOf(r.employee_id)}'s overtime on ${date}?`)) remove.mutate(r.id); }}
-                          className="rounded-md p-1.5 text-ink-muted hover:text-destructive hover:bg-destructive/10" title="Remove" aria-label="Remove">
+                      {canDelete(r) && (
+                        <button onClick={() => { if (window.confirm(`Delete ${nameOf(r.employee_id)}'s overtime on ${date}? This can't be undone.`)) remove.mutate(r.id); }}
+                          className="rounded-md p-1.5 text-ink-muted hover:text-destructive hover:bg-destructive/10" title="Delete" aria-label="Delete">
                           <Trash2 className="h-4 w-4" />
                         </button>
                       )}
