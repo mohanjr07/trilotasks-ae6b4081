@@ -12,7 +12,16 @@ export type Lead = {
   quoted_value: number | null; final_quoted_value: number | null; coverage_pct: number | null;
   expected_order_date: string | null; po_number: string | null; po_value: number | null;
   converted: boolean; converted_at: string | null; converted_by: string | null; sort: number | null;
+  company?: LeadCompany | null;
 };
+
+/** Which company the enquiry is for. */
+export const LEAD_COMPANIES = ["Trilo", "Magic Aisles"] as const;
+export type LeadCompany = (typeof LEAD_COMPANIES)[number];
+export const companyTone = (c?: string | null) =>
+  c === "Trilo" ? "bg-primary/10 text-primary border-primary/30"
+  : c === "Magic Aisles" ? "bg-violet-500/10 text-violet-600 dark:text-violet-300 border-violet-500/30"
+  : "bg-muted text-ink-muted border-border";
 
 export const inr = (v: number | null | undefined) =>
   v == null ? "—" : "₹" + Number(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });

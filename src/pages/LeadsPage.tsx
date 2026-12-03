@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { canSeeLeads, inr, type Lead } from "@/lib/leadsAccess";
+import { canSeeLeads, inr, type Lead, LEAD_COMPANIES, companyTone } from "@/lib/leadsAccess";
 import { toast } from "sonner";
 
 const sb = supabase as any;
@@ -104,6 +104,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
   const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string>("ALL");
+  const [company, setCompany] = useState<string>("ALL");   // ALL | Trilo | Magic Aisles | NONE
   const [edit, setEdit] = useState<Lead | "new" | null>(null);
   const [convert, setConvert] = useState<Lead | null>(null);
   const [revs, setRevs] = useState<Lead | null>(null);
@@ -115,13 +116,23 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
     </button>
   );
   const isPD = sheet === "PD";
+  const CompanyChip = ({ l }: { l: Lead }) => l.company ? (
+    <span className={`ml-1.5 inline-block rounded-full border px-1.5 py-0 align-middle text-[10px] font-semibold uppercase ${companyTone(l.company)}`}>{l.company}</span>
+  ) : null;
+  const companyCounts = useMemo(() => {
+    const m: Record<string, number> = { ALL: leads.length, NONE: 0 };
+    for (const c of LEAD_COMPANIES) m[c] = 0;
+    for (const l of leads) m[l.company ?? "NONE"] = (m[l.company ?? "NONE"] ?? 0) + 1;
+    return m;
+  }, [leads]);
+  const byCompany = leads.filter((l) => company === "ALL" || (company === "NONE" ? !l.company : l.company === company));
 
   const statuses = useMemo(() => {
     const m = new Map<string, number>();
-    for (const l of leads) { const s = (l.status ?? "").trim() || "NO STATUS"; m.set(s, (m.get(s) ?? 0) + 1); }
+    for (const l of byCompany) { const s = (l.status ?? "").trim() || "NO STATUS"; m.set(s, (m.get(s) ?? 0) + 1); }
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
-  }, [leads]);
-  const shown = leads.filter((l) => {
+  }, [byCompany]);
+  const shown = byCompany.filter((l) => {
     if (status === "CONVERTED" ? !l.converted : status !== "ALL" && ((l.status ?? "").trim() || "NO STATUS") !== status) return false;
     if (!q.trim()) return true;
     const t = q.toLowerCase();
@@ -171,9 +182,20 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
 
   return (
     <div className="space-y-4">
+      {/* company */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-medium text-ink-muted">Company</span>
+        {(["ALL", ...LEAD_COMPANIES, ...(companyCounts.NONE ? ["NONE"] : [])] as string[]).map((c) => (
+          <button key={c} type="button" onClick={() => setCompany(c)}
+            className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${company === c ? "border-primary bg-primary text-primary-foreground" : `${companyTone(c === "ALL" || c === "NONE" ? null : c)} hover:opacity-80`}`}>
+            {c === "ALL" ? "All companies" : c === "NONE" ? "Not set" : c} · {companyCounts[c] ?? 0}
+          </button>
+        ))}
+      </div>
+
       {/* status chips */}
       <div className="flex flex-wrap gap-1.5">
-        {[["ALL", leads.length] as [string, number], ...statuses, ["CONVERTED", leads.filter((l) => l.converted).length] as [string, number]].map(([s, n]) => (
+        {[["ALL", byCompany.length] as [string, number], ...statuses, ["CONVERTED", byCompany.filter((l) => l.converted).length] as [string, number]].map(([s, n]) => (
           <button key={s} type="button" onClick={() => setStatus(s)}
             className={`rounded-full border px-2.5 py-1 text-xs font-medium ${status === s ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-ink-secondary hover:bg-muted"}`}>
             {s === "ALL" ? "All" : s === "CONVERTED" ? "Converted" : s.charAt(0) + s.slice(1).toLowerCase()} · {n}
@@ -201,7 +223,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
           <div key={l.id} className="rounded-xl border border-border bg-card p-3">
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
-                <p className="font-semibold text-ink-primary">{l.name}{l.location ? <span className="font-normal text-ink-muted"> · {l.location}</span> : null}<RevChip l={l} /></p>
+                <p className="font-semibold text-ink-primary">{l.name}{l.location ? <span className="font-normal text-ink-muted"> · {l.location}</span> : null}<CompanyChip l={l} /><RevChip l={l} /></p>
                 <p className="whitespace-pre-line text-sm text-ink-secondary">{l.products ?? "—"}</p>
               </div>
               <RowMenu l={l} />
@@ -256,7 +278,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
               <tr key={l.id} className="align-top hover:bg-muted/30">
                 <td className="px-2 py-2 text-ink-muted">{l.sl_no ?? ""}</td>
                 <td className="px-2 py-2">
-                  <p className="break-words font-medium text-ink-primary">{l.name}<RevChip l={l} /></p>
+                  <p className="break-words font-medium text-ink-primary">{l.name}<CompanyChip l={l} /><RevChip l={l} /></p>
                   <p className="break-words text-xs text-ink-muted">{[isPD && l.sso ? `SSO: ${l.sso}` : null, l.location].filter(Boolean).join(" · ")}</p>
                   {l.reference && <p className="break-all text-[11px] text-ink-muted">{l.reference}</p>}
                 </td>
@@ -336,7 +358,7 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
   const qc = useQueryClient();
   const [f, setF] = useState<Record<string, string>>(() => {
     const o: Record<string, string> = {};
-    for (const k of ["sl_no", "sso", "name", "location", "reference", "products", "status", "remarks", "quoted_value", "final_quoted_value", "coverage_pct", "expected_order_date", "po_number", "po_value"])
+    for (const k of ["company", "sl_no", "sso", "name", "location", "reference", "products", "status", "remarks", "quoted_value", "final_quoted_value", "coverage_pct", "expected_order_date", "po_number", "po_value"])
       o[k] = lead && (lead as any)[k] != null ? String((lead as any)[k]) : "";
     return o;
   });
@@ -347,9 +369,10 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
 
   const save = async () => {
     if (!f.name.trim()) return toast.error("Customer name is required");
+    if (!f.company) return toast.error("Choose the company — Trilo or Magic Aisles");
     setSaving(true);
     const row: any = {
-      sheet, sl_no: num(f.sl_no), sso: t(f.sso), name: f.name.trim(), location: t(f.location), reference: t(f.reference), products: t(f.products),
+      sheet, company: f.company || null, sl_no: num(f.sl_no), sso: t(f.sso), name: f.name.trim(), location: t(f.location), reference: t(f.reference), products: t(f.products),
       status: t(f.status)?.toUpperCase() ?? null, remarks: t(f.remarks), quoted_value: num(f.quoted_value), final_quoted_value: num(f.final_quoted_value),
       coverage_pct: num(f.coverage_pct), expected_order_date: t(f.expected_order_date), po_number: t(f.po_number), po_value: num(f.po_value),
       updated_at: new Date().toISOString(),
@@ -380,6 +403,14 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
           <DialogDescription>Enquiry details as in the sheet.</DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2 text-xs font-medium text-ink-secondary">Company *
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              {LEAD_COMPANIES.map((c) => (
+                <button key={c} type="button" onClick={() => setF({ ...f, company: c })}
+                  className={`h-9 rounded-md border text-sm font-semibold ${f.company === c ? "border-primary bg-primary text-primary-foreground" : `${companyTone(c)} hover:opacity-80`}`}>{c}</button>
+              ))}
+            </div>
+          </div>
           <div className="col-span-2">{F({ k: "name", label: "Customer *", ph: "e.g. Yusen" })}</div>
           {F({ k: "location", label: "Location", ph: "e.g. BLR" })}
           {F({ k: "sso", label: "SSO", ph: "e.g. Jai" })}
