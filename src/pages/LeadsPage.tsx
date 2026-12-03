@@ -77,7 +77,7 @@ export default function LeadsPage() {
     <AnimatedPage>
       <div className="mb-5">
         <h1 className="flex items-center gap-2 font-heading text-2xl sm:text-[28px] font-bold text-ink-primary"><Handshake className="h-6 w-6" /> Leads</h1>
-        <p className="text-sm text-ink-muted">Enquiry database and monthly projections. Mark a lead <b>Converted</b> to ask Anu to create its project.</p>
+        <p className="text-sm text-ink-muted">Enquiry database and monthly projections. Click <b>Convert</b> on a lead to ask Anu to create its project.</p>
       </div>
       <div className="mb-4 flex gap-1 overflow-x-auto rounded-lg bg-muted p-1 text-sm">
         {([["PD", `PD enquiries (${leads.filter((l) => l.sheet === "PD").length})`], ["PC", `PC enquiries (${leads.filter((l) => l.sheet === "PC").length})`], ["PROJ", "Projections"]] as [Tab, string][]).map(([k, t]) => (
@@ -156,8 +156,8 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
   const ConvertCell = ({ l }: { l: Lead }) => {
     const p = projectOf(l);
     if (!l.converted) return (
-      <Button size="sm" variant="outline" className="h-7 gap-1 px-2 border-success/40 text-success hover:bg-success/10" onClick={() => setConvert(l)}>
-        <CheckCircle2 className="h-3.5 w-3.5" /> Converted
+      <Button size="sm" className="h-7 gap-1 px-2.5 bg-primary text-primary-foreground hover:bg-primary/90" onClick={() => setConvert(l)} title="Mark this lead converted and ask Anu to create its project">
+        <CheckCircle2 className="h-3.5 w-3.5" /> Convert
       </Button>
     );
     return p ? (
