@@ -407,7 +407,7 @@ export default function FormRequestDialog({
                   </>)}
                 </div>
                 {t.columns.some((c) => c.type === "project") && (
-                  <p className="-mt-1 mb-2 text-[11px] text-primary">Pick a project on each row — once this claim is approved, every row with a project is added to Payments under that project, with its bill.</p>
+                  <p className="-mt-1 mb-2 text-[11px] text-primary">Pick a project on each row (rows left on “No project” use the Project chosen at the top of the form) — once this claim is approved, every row with a project is added to Payments under that project, with its bill.</p>
                 )}
                 {t.excelImport && (
                   <p className="-mt-1 mb-2 text-[11px] text-ink-muted">Upload your expense sheet (.xlsx or .csv) — the rows and details like Name / Claim Month are filled in automatically. Use “Template” for a ready sheet.</p>
