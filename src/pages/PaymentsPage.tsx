@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wallet, Plus, X, Paperclip, FileText, CheckCircle2, XCircle, Clock,
-  ExternalLink, Loader2, Trash2, ShieldCheck,
+  ExternalLink, Loader2, Trash2, ShieldCheck, Download,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -23,7 +23,7 @@ import { openFileLink } from "@/lib/nativeFiles";
 import { POEditDialog, usePurchaseOrders } from "@/components/PurchaseOrders";
 import PaymentPOSplitDialog from "@/components/PaymentPOSplitDialog";
 import { usePaymentPOSplits } from "@/components/POShares";
-import { billLocation, hasBillFile } from "@/lib/paymentBills";
+import { billLocation, hasBillFile, downloadBillFile } from "@/lib/paymentBills";
 
 const BUCKET = "payment-bills";
 
@@ -155,6 +155,12 @@ export default function PaymentsPage() {
       toast.error("Could not open the bill: " + (e?.message ?? ""));
     }
   };
+
+  const downloadBill = async (path: string, name: string) => {
+    try { await downloadBillFile(path, name); }
+    catch (e: any) { toast.error("Could not download: " + (e?.message ?? "")); }
+  };
+  const dlBtn = "shrink-0 flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors";
 
   const reviewMutation = useMutation({
     mutationFn: async ({ id, status, note }: { id: string; status: "approved" | "rejected"; note?: string }) => {
@@ -570,22 +576,34 @@ export default function PaymentsPage() {
                 </div>
 
                 {!imported(selected) && [{ path: selected.bill_path, name: selected.bill_name ?? "Bill" }, ...(selected.extra_bills ?? [])].filter((b) => hasBillFile(b.path)).map((b, i, all) => (
-                  <button
-                    key={b.path}
-                    onClick={() => openBill(b.path)}
-                    className="w-full flex items-center justify-center gap-2 rounded-lg border border-border bg-muted/30 px-4 py-2.5 text-sm font-medium text-ink-primary hover:bg-muted transition-colors"
-                  >
-                    <FileText className="h-4 w-4" /> {all.length > 1 ? `View bill ${i + 1} of ${all.length}` : "View attached bill"} <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
+                  <div key={b.path} className="flex gap-2">
+                    <button
+                      onClick={() => openBill(b.path)}
+                      className="flex-1 flex items-center justify-center gap-2 rounded-lg border border-border bg-muted/30 px-4 py-2.5 text-sm font-medium text-ink-primary hover:bg-muted transition-colors"
+                    >
+                      <FileText className="h-4 w-4" /> {all.length > 1 ? `View bill ${i + 1} of ${all.length}` : "View attached bill"} <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                    <button onClick={() => downloadBill(b.path, b.name || `Bill ${i + 1}`)} title="Download bill"
+                      className={`${dlBtn} border-border bg-muted/30 text-ink-primary hover:bg-muted`}>
+                      <Download className="h-4 w-4" /> <span className="hidden sm:inline">Download</span>
+                    </button>
+                  </div>
                 ))}
 
                 {selected.receipt_path && (
-                  <button
-                    onClick={() => openBill(selected.receipt_path!)}
-                    className="w-full flex items-center justify-center gap-2 rounded-lg border border-success/40 bg-success-light px-4 py-2.5 text-sm font-medium text-success hover:opacity-90 transition-opacity"
-                  >
-                    <FileText className="h-4 w-4" /> View payment receipt <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => openBill(selected.receipt_path!)}
+                      className="flex-1 flex items-center justify-center gap-2 rounded-lg border border-success/40 bg-success-light px-4 py-2.5 text-sm font-medium text-success hover:opacity-90 transition-opacity"
+                    >
+                      <FileText className="h-4 w-4" /> View payment receipt <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                    <button onClick={() => downloadBill(selected.receipt_path!, selected.receipt_name || `Payment receipt - ${selected.purpose}`.slice(0, 80))}
+                      title="Download payment receipt"
+                      className={`${dlBtn} border-success/40 bg-success-light text-success hover:opacity-90`}>
+                      <Download className="h-4 w-4" /> <span className="hidden sm:inline">Download</span>
+                    </button>
+                  </div>
                 )}
 
                 {isPayer && selected.status === "approved" && !selected.paid_at && (

@@ -96,6 +96,18 @@ export const GENERIC_SCHEMA: FormSchema = {
 };
 
 
+/** "December 2026", "November 2026" … — next month back to 12 months ago (for Claim Month). */
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const recentMonths = (back = 12, ahead = 1): string[] => {
+  const now = new Date();
+  const out: string[] = [];
+  for (let i = ahead; i >= -back; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    out.push(`${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`);
+  }
+  return out;
+};
+
 const num = (v: string | undefined) => {
   const n = parseFloat(String(v ?? "").replace(/,/g, ""));
   return isFinite(n) ? n : 0;
@@ -276,7 +288,7 @@ export const FORM_SCHEMAS: FormSchema[] = [
       { key: "department", label: "Department", type: "text" },
       { key: "employee_id", label: "Employee ID", type: "text" },
       { key: "designation", label: "Designation", type: "text" },
-      { key: "claim_month", label: "Claim Month", type: "text", required: true, placeholder: "e.g. October 2026" },
+      { key: "claim_month", label: "Claim Month", type: "select", required: true, options: recentMonths() },
       { key: "date", label: "Date", type: "date", required: true },
     ],
     tables: [{

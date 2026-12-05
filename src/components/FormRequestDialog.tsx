@@ -313,6 +313,8 @@ export default function FormRequestDialog({
           <select {...common} onChange={(e) => setField(f.key, e.target.value)}
             className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
             <option value="">Select…</option>
+            {/* a value typed before this became a dropdown (e.g. "November") stays selectable */}
+            {data.fields[f.key] && !(f.options ?? []).includes(data.fields[f.key]) && <option value={data.fields[f.key]}>{data.fields[f.key]}</option>}
             {(f.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
           </select>
         ) : (

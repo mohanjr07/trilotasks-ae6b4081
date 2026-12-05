@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { toast } from "sonner";
 
 const BUCKET = "payment-bills";
-import { billLocation, hasBillFile } from "@/lib/paymentBills";
+import { billLocation, hasBillFile, downloadBillFile } from "@/lib/paymentBills";
 const ACCOUNT_LABEL: Record<string, string> = { cash: "Cash", expense: "Expense account", chennai: "Chennai account", bangalore: "Bangalore account" };
 /** Non-admins who can see project expense tracking (view only). Keep in sync with is_expense_viewer() in the database. */
 export const EXPENSE_VIEWER_EMAILS = ["hari@triloautomation.com", "anu@triloautomation.com"];
@@ -332,6 +332,13 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
                       <button type="button" onClick={() => openFile(r.receipt_path!)}
                         className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-ink-secondary hover:bg-muted">
                         <Receipt className="h-3 w-3" /> Receipt
+                      </button>
+                    )}
+                    {r.receipt_path && (
+                      <button type="button" title="Download payment receipt"
+                        onClick={() => downloadBillFile(r.receipt_path!, `Payment receipt - ${r.purpose ?? ""}`.slice(0, 80)).catch((e) => toast.error("Could not download: " + (e?.message ?? "")))}
+                        className="inline-flex items-center gap-1 rounded-full border border-success/40 px-2 py-0.5 text-[11px] text-success hover:bg-success/10">
+                        <Download className="h-3 w-3" /> Receipt
                       </button>
                     )}
                   </div>
