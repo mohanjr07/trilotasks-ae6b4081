@@ -4,8 +4,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wallet, Plus, X, Paperclip, FileText, CheckCircle2, XCircle, Clock,
-  ExternalLink, Loader2, Trash2, ShieldCheck, Download,
+  ExternalLink, Loader2, Trash2, ShieldCheck, Download, PauseCircle, PlayCircle,
 } from "lucide-react";
+import PaymentComments from "@/components/PaymentComments";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,10 @@ type PaymentRequest = {
   paid_at?: string | null;
   paid_by?: string | null;
   receipt_path?: string | null;
+  on_hold?: boolean | null;       // admin put it on hold (TRILO_payment_hold.sql)
+  hold_reason?: string | null;
+  held_by?: string | null;
+  held_at?: string | null;
   receipt_name?: string | null;
   paid_from?: string | null;      // which account the money went out from
   reviewed_by: string | null;
@@ -78,7 +83,8 @@ export default function PaymentsPage() {
   const isPayer = PAYER_EMAILS.includes((profile?.email ?? "").toLowerCase());
   const canSeeAll = isAdmin || isAccountant || isPayer;
 
-  const [tab, setTab] = useState<"all" | "pending" | "approved" | "rejected" | "topay">("all");
+  const [tab, setTab] = useState<"all" | "pending" | "approved" | "rejected" | "topay" | "onhold">("all");
+  const [holdNote, setHoldNote] = useState<string | null>(null);   // admin typing the hold reason
   const [requestOpen, setRequestOpen] = useState(false);
   const [selected, setSelected] = useState<PaymentRequest | null>(null);
   const [rejectNote, setRejectNote] = useState<string | null>(null);
@@ -136,7 +142,7 @@ export default function PaymentsPage() {
 
   const filtered = useMemo(
     () => requests
-      .filter((r) => tab === "all" || r.status === tab || (tab === "pending" && r.status === "pending_verification")
+      .filter((r) => tab === "all" || (tab === "onhold" ? !!r.on_hold : r.status === tab) || (tab === "pending" && r.status === "pending_verification")
         || (tab === "topay" && r.status === "approved" && !r.paid_at))
       .filter((r) => accountFilter === "all" || (accountFilter === "none" ? !!r.paid_at && !r.paid_from : r.paid_from === accountFilter)),
     [requests, tab, accountFilter]
@@ -247,6 +253,22 @@ export default function PaymentsPage() {
     onError: (e: any) => toast.error("Could not update: " + (e?.message ?? "")),
   });
 
+  const holdMutation = useMutation({
+    mutationFn: async ({ id, hold, reason }: { id: string; hold: boolean; reason?: string }) => {
+      const { error } = await (supabase as any).rpc("set_payment_hold", { p_id: id, p_hold: hold, p_reason: reason ?? null });
+      if (error) throw error;
+      return { id, hold, reason };
+    },
+    onSuccess: ({ id, hold, reason }) => {
+      setHoldNote(null);
+      qc.invalidateQueries({ queryKey: ["payment-requests"] });
+      qc.invalidateQueries({ queryKey: ["payment-comments", id] });
+      setSelected((s) => (s && s.id === id ? { ...s, on_hold: hold, ...(hold ? { hold_reason: reason ?? null, held_by: user?.id ?? null, held_at: new Date().toISOString() } : {}) } : s));
+      toast.success(hold ? "Payment put on hold — the requester and accounts have been asked to respond" : "Hold released");
+    },
+    onError: (e: any) => toast.error(/does not exist|schema cache/i.test(e?.message ?? "") ? "On hold isn't set up yet — run TRILO_payment_hold.sql" : e?.message ?? "Couldn't update"),
+  });
+
   const waitingForMe = requests.filter((r) => r.status === "pending_verification" && r.verifier_id === user?.id).length;
 
   const deleteMutation = useMutation({
@@ -276,6 +298,7 @@ export default function PaymentsPage() {
     { key: "pending" as const, label: `Pending (${stats.pending})${waitingForMe ? ` · ${waitingForMe} to verify` : ""}` },
     { key: "approved" as const, label: "Approved" },
     { key: "rejected" as const, label: "Rejected" },
+    ...(requests.some((r) => r.on_hold) || isAdmin ? [{ key: "onhold" as const, label: `On hold (${requests.filter((r) => r.on_hold).length})` }] : []),
     ...(isPayer || isAdmin || isAccountant
       ? [{ key: "topay" as const, label: `To pay (${requests.filter((r) => r.status === "approved" && !r.paid_at).length})` }] : []),
   ];
@@ -383,6 +406,9 @@ export default function PaymentsPage() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="text-sm font-medium text-ink-primary truncate">{r.purpose}</p>
                     <StatusBadge status={r.status} />
+                    {r.on_hold && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2.5 py-0.5 text-xs font-semibold text-warning"><PauseCircle className="h-3 w-3" /> On hold</span>
+                    )}
                     {r.paid_at ? (
                       <span className="inline-flex items-center rounded-full bg-success-light px-2.5 py-0.5 text-xs font-semibold text-success">₹ Paid</span>
                     ) : r.status === "approved" ? (
@@ -446,7 +472,7 @@ export default function PaymentsPage() {
           <>
             <motion.div
               initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/40 z-40" onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); }}
+              className="fixed inset-0 bg-black/40 z-40" onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); setHoldNote(null); }}
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -460,7 +486,7 @@ export default function PaymentsPage() {
                       {format(new Date(selected.created_at), "MMM d, yyyy 'at' h:mm a")}
                     </p>
                   </div>
-                  <button onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); }} className="text-ink-muted hover:text-ink-primary shrink-0">
+                  <button onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); setHoldNote(null); }} className="text-ink-muted hover:text-ink-primary shrink-0">
                     <X className="h-5 w-5" />
                   </button>
                 </div>
@@ -469,6 +495,17 @@ export default function PaymentsPage() {
                   <span className="text-sm text-ink-secondary">Amount</span>
                   <span className="font-heading text-lg font-bold text-ink-primary">{formatINR(selected.amount)}</span>
                 </div>
+
+                {selected.on_hold && (
+                  <div className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm">
+                    <p className="flex items-center gap-1.5 font-semibold text-warning"><PauseCircle className="h-4 w-4" /> On hold</p>
+                    {selected.hold_reason && <p className="mt-1 whitespace-pre-wrap text-ink-primary">{selected.hold_reason}</p>}
+                    <p className="mt-1 text-xs text-ink-muted">
+                      {nameOf(selected.held_by) ? `By ${nameOf(selected.held_by)}` : ""}{selected.held_at ? ` · ${format(new Date(selected.held_at), "d MMM, h:mm a")}` : ""}
+                      {" · "}It can't be approved or paid until the hold is released. Reply in the comments below.
+                    </p>
+                  </div>
+                )}
 
                 <div className="space-y-2 text-sm">
                   {(canSeeAll || selected.requester_id !== user?.id) && !imported(selected) && (
@@ -606,7 +643,7 @@ export default function PaymentsPage() {
                   </div>
                 )}
 
-                {isPayer && selected.status === "approved" && !selected.paid_at && (
+                {isPayer && selected.status === "approved" && !selected.paid_at && !selected.on_hold && (
                   !paying ? (
                     <Button className="w-full gap-1.5 bg-success hover:bg-success/90 text-white" onClick={() => setPaying(true)}>
                       <CheckCircle2 className="h-4 w-4" /> Payment done
@@ -650,7 +687,7 @@ export default function PaymentsPage() {
                   )
                 )}
 
-                {selected.status === "pending_verification" && selected.verifier_id === user?.id && !isAdmin && (
+                {selected.status === "pending_verification" && selected.verifier_id === user?.id && !isAdmin && !selected.on_hold && (
                   rejectNote === null ? (
                     <div className="space-y-2 pt-2">
                     <Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2}
@@ -681,7 +718,7 @@ export default function PaymentsPage() {
                   )
                 )}
 
-                {isAdmin && (selected.status === "pending" || selected.status === "pending_verification") && (
+                {isAdmin && !selected.on_hold && (selected.status === "pending" || selected.status === "pending_verification") && (
                   <div className="space-y-2 pt-2">
                   {selected.status === "pending_verification" && (
                     <p className="rounded-md bg-warning-light px-3 py-2 text-xs text-warning">Not verified yet — as admin you can approve or reject it now, without waiting for verification.</p>
@@ -706,6 +743,36 @@ export default function PaymentsPage() {
                     </Button>
                   </div>
                   </div>
+                )}
+
+                {isAdmin && !selected.paid_at && selected.status !== "rejected" && !imported(selected) && (
+                  selected.on_hold ? (
+                    <Button variant="outline" className="w-full gap-1.5 border-success/40 text-success hover:bg-success/10 hover:text-success"
+                      disabled={holdMutation.isPending} onClick={() => holdMutation.mutate({ id: selected.id, hold: false })}>
+                      {holdMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlayCircle className="h-4 w-4" />} Release hold
+                    </Button>
+                  ) : holdNote === null ? (
+                    <Button variant="outline" className="w-full gap-1.5 border-warning/50 text-warning hover:bg-warning/10 hover:text-warning"
+                      onClick={() => setHoldNote("")}>
+                      <PauseCircle className="h-4 w-4" /> Put on hold
+                    </Button>
+                  ) : (
+                    <div className="space-y-2 rounded-lg border border-warning/50 p-3">
+                      <p className="text-xs font-medium text-ink-muted">Why is it on hold? (the requester and accounts are asked to reply)</p>
+                      <Textarea value={holdNote} onChange={(e) => setHoldNote(e.target.value)} rows={2} autoFocus placeholder="e.g. Need the GST bill / confirm the vendor's bank details" />
+                      <div className="flex gap-2">
+                        <Button variant="outline" className="flex-1" onClick={() => setHoldNote(null)}>Cancel</Button>
+                        <Button className="flex-1 gap-1.5 bg-warning text-white hover:bg-warning/90" disabled={!holdNote.trim() || holdMutation.isPending}
+                          onClick={() => holdMutation.mutate({ id: selected.id, hold: true, reason: holdNote.trim() })}>
+                          {holdMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <PauseCircle className="h-4 w-4" />} Put on hold
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                )}
+
+                {!imported(selected) && user && (
+                  <PaymentComments paymentId={selected.id} userId={user.id} nameOf={nameOf} onHold={!!selected.on_hold} />
                 )}
 
                 {isAdmin && (
