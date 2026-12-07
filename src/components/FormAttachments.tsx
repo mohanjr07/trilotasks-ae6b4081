@@ -1,9 +1,9 @@
 // Documents attached to a form request (DC, invoice, photos…) — stored in the
 // private "form-attachments" bucket; the paths live in form_requests.data.attachments.
 import { useState } from "react";
-import { Paperclip, X, FileText, Loader2, ExternalLink, Upload, Camera } from "lucide-react";
+import { Paperclip, X, FileText, Loader2, ExternalLink, Upload, Camera, Download } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { openFileLink } from "@/lib/nativeFiles";
+import { openFileLink, saveFile, saveFromUrl } from "@/lib/nativeFiles";
 import { toast } from "sonner";
 
 export type FormAttachment = { path: string; name: string; size?: number; table?: string; row?: number };
@@ -21,6 +21,35 @@ export async function openAttachment(a: FormAttachment) {
   } catch (e: any) {
     toast.error("Could not open the document: " + (e?.message ?? ""));
   }
+}
+
+/** Save one attachment to the device (phone app: save/share sheet). */
+export async function downloadAttachment(a: FormAttachment) {
+  try {
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(a.path, 300);
+    if (error) throw error;
+    await saveFromUrl(data.signedUrl, a.name || a.path.split("/").pop() || "file");
+  } catch (e: any) {
+    toast.error("Could not download: " + (e?.message ?? ""));
+  }
+}
+
+/** All attachments in one .zip ("#3 - bill.pdf" keeps the row number). */
+export async function downloadAllAttachments(list: FormAttachment[], zipName: string) {
+  const { default: JSZip } = await import("jszip");
+  const zip = new JSZip();
+  const used = new Set<string>();
+  for (const a of list) {
+    const { data, error } = await supabase.storage.from(BUCKET).download(a.path);
+    if (error || !data) { toast.error(`Skipped ${a.name}: ${error?.message ?? "not found"}`); continue; }
+    let n = `${a.row ? `#${a.row} - ` : ""}${a.name || a.path.split("/").pop()}`.replace(/[\\/:*?"<>|]/g, "_");
+    const base = n;
+    for (let i = 2; used.has(n.toLowerCase()); i++) n = base.replace(/(\.[^.]*)?$/, ` (${i})$1`);
+    used.add(n.toLowerCase());
+    zip.file(n, data);
+  }
+  if (!used.size) return;
+  await saveFile(await zip.generateAsync({ type: "blob" }), zipName.endsWith(".zip") ? zipName : `${zipName}.zip`);
 }
 
 /** Upload / remove documents while filling the form. */
@@ -91,21 +120,37 @@ export function FormAttachmentsEditor({ value, onChange, max, label, userId, com
 }
 
 /** Read-only list on the request viewer. */
-export function FormAttachmentsList({ value }: { value?: FormAttachment[] | null }) {
+export function FormAttachmentsList({ value, zipName = "attachments" }: { value?: FormAttachment[] | null; zipName?: string }) {
+  const [zipping, setZipping] = useState(false);
   if (!value?.length) return null;
   return (
     <div>
-      <p className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
-        <Paperclip className="h-4 w-4" /> Attachments ({value.length})
-      </p>
+      <div className="mb-1.5 flex items-center gap-2">
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-ink-primary">
+          <Paperclip className="h-4 w-4" /> Attachments ({value.length})
+        </p>
+        {value.length > 1 && (
+          <button type="button" disabled={zipping}
+            onClick={async () => { setZipping(true); try { await downloadAllAttachments(value, zipName); } catch (e: any) { toast.error("Could not download: " + (e?.message ?? "")); } finally { setZipping(false); } }}
+            className="ml-auto inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-muted disabled:opacity-60">
+            {zipping ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} {zipping ? "Preparing…" : "Download all (.zip)"}
+          </button>
+        )}
+      </div>
       <div className="flex flex-wrap gap-2">
         {value.map((a) => (
-          <button key={a.path} type="button" onClick={() => openAttachment(a)}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-sm text-ink-primary hover:bg-muted">
-            <FileText className="h-4 w-4 shrink-0 text-ink-muted" />
-            <span className="truncate max-w-[220px]">{a.row ? `#${a.row} · ` : ""}{a.name}</span>
-            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-          </button>
+          <div key={a.path} className="inline-flex max-w-full items-stretch overflow-hidden rounded-md border border-border bg-muted/30 text-sm text-ink-primary">
+            <button type="button" onClick={() => openAttachment(a)} title="Open"
+              className="inline-flex min-w-0 items-center gap-1.5 px-3 py-1.5 hover:bg-muted">
+              <FileText className="h-4 w-4 shrink-0 text-ink-muted" />
+              <span className="truncate max-w-[200px]">{a.row ? `#${a.row} · ` : ""}{a.name}</span>
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            </button>
+            <button type="button" onClick={() => downloadAttachment(a)} title="Download" aria-label={`Download ${a.name}`}
+              className="border-l border-border px-2 text-ink-muted hover:bg-muted hover:text-ink-primary">
+              <Download className="h-3.5 w-3.5" />
+            </button>
+          </div>
         ))}
       </div>
     </div>

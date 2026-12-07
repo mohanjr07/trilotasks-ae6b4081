@@ -323,10 +323,14 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
                       <span className="rounded-full bg-accent-light px-2 py-0.5 text-[11px] font-semibold text-primary">PO {poNumber(r.po_id)}</span>
                     )}
                     {!isImported(r) && [r.bill_path, ...(r.extra_bills ?? []).map((b) => b.path)].filter(hasBillFile).map((path, i, all) => (
-                      <button key={path} type="button" onClick={() => openFile(path)}
-                        className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-ink-secondary hover:bg-muted">
-                        <FileText className="h-3 w-3" /> {all.length > 1 ? `Bill ${i + 1}` : "Bill"}
-                      </button>
+                      <span key={path} className="inline-flex items-stretch overflow-hidden rounded-full border border-border text-[11px] text-ink-secondary">
+                        <button type="button" onClick={() => openFile(path)} className="inline-flex items-center gap-1 px-2 py-0.5 hover:bg-muted">
+                          <FileText className="h-3 w-3" /> {all.length > 1 ? `Bill ${i + 1}` : "Bill"}
+                        </button>
+                        <button type="button" title="Download bill" aria-label="Download bill"
+                          onClick={() => downloadBillFile(path, `${(r.purpose ?? "Bill").slice(0, 60)} - bill ${i + 1}`).catch((e) => toast.error("Could not download: " + (e?.message ?? "")))}
+                          className="border-l border-border px-1.5 hover:bg-muted"><Download className="h-3 w-3" /></button>
+                      </span>
                     ))}
                     {r.receipt_path && (
                       <button type="button" onClick={() => openFile(r.receipt_path!)}

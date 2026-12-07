@@ -344,7 +344,8 @@ function RequestViewer({ request, names, canDecide, canResubmit, canDelete, onCl
             )}
           </div>
 
-          <FormAttachmentsList value={(request.data as any)?.attachments} />
+          <FormAttachmentsList value={(request.data as any)?.attachments}
+            zipName={`${request.form_title}${request.reference_value ? " " + request.reference_value : ""} - attachments`.replace(/[\\/:*?"<>|]/g, "-")} />
 
           {rejecting && (
             <div className="space-y-2">
