@@ -238,7 +238,7 @@ export default function AdminLeavePage() {
                 )}
               </p>
               <p className="text-xs text-ink-muted">
-                {req.leave_category === "casual_leave" ? "Casual Leave" : req.leave_category === "on_duty" ? "On Duty" : req.leave_category === "work_from_home" ? "Work From Home" : req.leave_category === "unauthorised_leave" ? "Unauthorised Leave" : req.leave_category === "late" ? "Late" : req.leave_category === "permission" || req.type === "permission" ? "Permission" : req.leave_category ?? req.type}
+                {req.leave_category === "casual_leave" ? "Casual Leave" : req.leave_category === "comp_off" ? `Comp Off${req.comp_off_for ? ` (for ${new Date(req.comp_off_for + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })})` : ""}` : req.leave_category === "on_duty" ? "On Duty" : req.leave_category === "work_from_home" ? "Work From Home" : req.leave_category === "unauthorised_leave" ? "Unauthorised Leave" : req.leave_category === "late" ? "Late" : req.leave_category === "permission" || req.type === "permission" ? "Permission" : req.leave_category ?? req.type}
                 {" · "}
                 {req.start_date && format(new Date(req.start_date), "MMM d")}
                 {req.end_date && req.end_date !== req.start_date && `–${format(new Date(req.end_date), "MMM d")}`}
@@ -320,6 +320,7 @@ function LeaveDetailModal({ request, onClose }: { request: any; onClose: () => v
 
   const leaveTypeLabel =
     request.leave_category === "casual_leave" ? "Casual Leave"
+    : request.leave_category === "comp_off" ? `Comp Off${request.comp_off_for ? ` (for ${new Date(request.comp_off_for + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })})` : ""}`
     : request.leave_category === "on_duty" ? "On Duty"
     : request.leave_category === "work_from_home" ? "Work From Home"
     : request.leave_category === "unauthorised_leave" ? "Unauthorised Leave"
@@ -513,6 +514,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [reason, setReason] = useState("");
+  const [compOffFor, setCompOffFor] = useState("");   // Comp Off: the day worked
   // Half-day toggle — available for every category except Permission
   // (which uses an explicit time range instead).
   // For "Late" the default is half-day to match the previous behaviour;
@@ -539,6 +541,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
     setStartDate("");
     setEndDate("");
     setReason("");
+    setCompOffFor("");
     setDuration("full");
     setHalfDayPeriod("AM");
     setStartTime("");
@@ -554,6 +557,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
     setStartDate(editing.start_date ?? "");
     setEndDate(editing.end_date && editing.end_date !== editing.start_date ? editing.end_date : "");
     setReason(editing.reason ?? "");
+    setCompOffFor(editing.comp_off_for ?? "");
     setHalfDayPeriod(editing.half_day_period === "PM" ? "PM" : "AM");
     setStartTime(editing.start_time ? String(editing.start_time).slice(0, 5) : "");
     setEndTime(editing.end_time ? String(editing.end_time).slice(0, 5) : "");
@@ -586,6 +590,10 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
         toast.error("Employee(s), start date, and reason are required");
         return false;
       }
+      if (leaveCategory === "comp_off" && !compOffFor) {
+        toast.error("Comp Off: choose the date that was worked");
+        return false;
+      }
       if (needsTime) {
         if (!startTime || !endTime) {
           toast.error("Start time and end time are required");
@@ -608,6 +616,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
         // Half-day and Permission both collapse to a single date
         end_date: isHalfDay || needsTime ? startDate : endDate || startDate,
         reason: reason.trim(),
+        comp_off_for: leaveCategory === "comp_off" ? compOffFor : null,
         status: "approved",
         reviewed_by: user!.id,
         reviewed_at: new Date().toISOString(),
@@ -719,11 +728,18 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
                     <SelectItem value="casual_leave">Casual Leave</SelectItem>
                     <SelectItem value="on_duty">On Duty</SelectItem>
                     <SelectItem value="work_from_home">Work From Home</SelectItem>
+                    <SelectItem value="comp_off">Comp Off</SelectItem>
                     <SelectItem value="unauthorised_leave">Unauthorised Leave</SelectItem>
                     <SelectItem value="late">Late</SelectItem>
                     <SelectItem value="permission">Permission</SelectItem>
                   </SelectContent>
                 </Select>
+                {leaveCategory === "comp_off" && (
+                  <div className="mt-2">
+                    <label className="mb-1 block text-xs font-medium text-ink-primary">Comp Off for — the day worked *</label>
+                    <Input type="date" value={compOffFor} onChange={(e) => setCompOffFor(e.target.value)} />
+                  </div>
+                )}
                 {isPermission && (
                   <p className="mt-1 text-[11px] text-ink-muted">
                     Short time-off during work hours — pick date, start time, and end time.

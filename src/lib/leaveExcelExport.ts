@@ -86,7 +86,7 @@ function isHalfDayAfternoon(req: LeaveExportRequest): boolean {
 }
 
 /** Returns the mark for this request: "L" leave, "W" WFH, "OD" on duty, or null to skip */
-function markFor(req: LeaveExportRequest): "L" | "W" | "OD" | null {
+function markFor(req: LeaveExportRequest): "L" | "W" | "OD" | "CO" | null {
   if (req.reverted_at) return null;
   if (req.status && req.status !== "approved") return null;
   // On duty = working away from office; shown as OD (counts as present)
@@ -95,6 +95,8 @@ function markFor(req: LeaveExportRequest): "L" | "W" | "OD" | null {
   if (req.type === "permission" || req.leave_category === "permission") return null;
   // WFH is present-but-remote — mark distinctly so it isn't read as a leave
   if (req.leave_category === "work_from_home") return "W";
+  // Comp off: a day off for a day worked — not a paid leave
+  if (req.leave_category === "comp_off") return "CO";
   return "L";
 }
 
@@ -125,7 +127,7 @@ export async function exportLeavesToExcel(args: LeaveExportArgs): Promise<void> 
   });
   const workingDays = totalDays - dayMeta.filter((m) => m.isSunday).length;
 
-  type Mark = "L" | "W" | "OD" | null;
+  type Mark = "L" | "W" | "OD" | "CO" | null;
 
   function buildGrid(emps: LeaveExportEmployee[]) {
     const grid: Record<string, Array<{ f: Mark; a: Mark }>> = {};
@@ -293,7 +295,9 @@ export async function exportLeavesToExcel(args: LeaveExportArgs): Promise<void> 
           if (slot.a === "W") aCell.fill = wfhFill;
           if (slot.f === "OD") fCell.fill = odFill;
           if (slot.a === "OD") aCell.fill = odFill;
-          if (slot.f === "OD" || slot.a === "OD") {
+          if (slot.f === "CO") fCell.fill = wfhFill;
+          if (slot.a === "CO") aCell.fill = wfhFill;
+          if (slot.f === "OD" || slot.a === "OD" || slot.f === "CO" || slot.a === "CO") {
             fCell.font = { size: 8, bold: true };
             aCell.font = { size: 8, bold: true };
           }

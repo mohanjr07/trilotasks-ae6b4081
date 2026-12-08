@@ -832,7 +832,7 @@ type OdRow = {
 const isOd = (l: OdRow) => l.type === "on_duty" || l.leave_category === "on_duty";
 const isFullDay = (l: OdRow) => !l.is_half_day && !l.start_time;
 const LEAVE_NAMES: Record<string, string> = {
-  casual_leave: "Casual leave", sick_leave: "Sick leave", on_duty: "On duty", work_from_home: "Work from home",
+  casual_leave: "Casual leave", comp_off: "Comp off", sick_leave: "Sick leave", on_duty: "On duty", work_from_home: "Work from home",
   unauthorised_leave: "Unauthorised leave", late: "Late (approved)", permission: "Permission", annual: "Annual leave",
   sick: "Sick leave", emergency: "Emergency leave", unpaid: "Unpaid leave", other: "Leave",
 };

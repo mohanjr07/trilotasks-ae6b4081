@@ -39,6 +39,7 @@ export default function EmployeeLeavePage() {
       tab === "casual_leave" ||
       tab === "on_duty" ||
       tab === "work_from_home" ||
+      tab === "comp_off" ||
       tab === "unauthorised_leave" ||
       tab === "late" ||
       tab === "permission"
@@ -56,6 +57,7 @@ export default function EmployeeLeavePage() {
     { key: "casual_leave", label: "Casual" },
     { key: "on_duty", label: "On Duty" },
     { key: "work_from_home", label: "WFH" },
+    { key: "comp_off", label: "Comp Off" },
     { key: "unauthorised_leave", label: "Unauthorised" },
     { key: "permission", label: "Permission" },
     { key: "approved", label: "Approved" },
@@ -103,7 +105,7 @@ export default function EmployeeLeavePage() {
               <div>
                 <div className="flex gap-2 mb-1 flex-wrap">
                   <span className="text-xs font-medium bg-accent-light text-primary px-2 py-0.5 rounded-pill capitalize">
-                    {req.leave_category === "casual_leave" ? "Casual Leave" : req.leave_category === "on_duty" ? "On Duty" : req.leave_category === "work_from_home" ? "Work From Home" : req.leave_category === "unauthorised_leave" ? "Unauthorised Leave" : req.leave_category === "late" ? "Late" : req.leave_category === "permission" || req.type === "permission" ? "Permission" : req.leave_category ?? req.type}
+                    {req.leave_category === "casual_leave" ? "Casual Leave" : req.leave_category === "comp_off" ? `Comp Off${req.comp_off_for ? ` (for ${new Date(req.comp_off_for + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })})` : ""}` : req.leave_category === "on_duty" ? "On Duty" : req.leave_category === "work_from_home" ? "Work From Home" : req.leave_category === "unauthorised_leave" ? "Unauthorised Leave" : req.leave_category === "late" ? "Late" : req.leave_category === "permission" || req.type === "permission" ? "Permission" : req.leave_category ?? req.type}
                   </span>
                   {req.is_half_day && (
                     <span className="text-xs font-medium bg-purple-light text-purple px-2 py-0.5 rounded-pill">
@@ -153,6 +155,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [reason, setReason] = useState("");
+  const [compOffFor, setCompOffFor] = useState("");   // Comp Off: the day worked (holiday / Sunday) this day off is for
   // Half-day state
   const [isHalfDay, setIsHalfDay] = useState(false);
   // On Duty must say how long: full day, half day (AM/PM) or a from–to time range
@@ -276,11 +279,12 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
 
   const isPermission = category === "permission";
   const isWFH = effectiveCategory === "work_from_home";
+  const isCompOff = effectiveCategory === "comp_off";
   const isOnDuty = effectiveCategory === "on_duty";
   const odHalf = isOnDuty && odMode === "half";
   const odTime = isOnDuty && odMode === "time";
   const casualHalf = effectiveCategory === "casual_leave" && isHalfDay;
-  const singleDate = casualHalf || odHalf || odTime;
+  const singleDate = casualHalf || odHalf || odTime || isCompOff;
   const needsTime = isPermission || odTime;
 
   // Validate that a YYYY-MM-DD string is a real calendar date.
@@ -311,6 +315,17 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
       if (!isValidDate(startDate)) {
         toast.error("Please enter a valid date (that month may not have that day)");
         throw new Error("bad date");
+      }
+      if (isCompOff) {
+        const today = new Date().toISOString().slice(0, 10);
+        if (!compOffFor || !isValidDate(compOffFor)) { toast.error("Comp Off: choose the date you worked"); throw new Error("comp off date"); }
+        if (compOffFor > today) { toast.error("Comp Off: the worked date can't be in the future"); throw new Error("comp off date"); }
+        if (compOffFor === startDate) { toast.error("Comp Off: the day off must be a different day from the day worked"); throw new Error("comp off date"); }
+        const { data: used } = await (supabase as any).from("leave_requests").select("id, status, reverted_at")
+          .eq("employee_id", user!.id).eq("leave_category", "comp_off").eq("comp_off_for", compOffFor);
+        if ((used ?? []).some((u: any) => u.status !== "rejected" && !u.reverted_at)) {
+          toast.error("You've already taken a Comp Off for that worked day"); throw new Error("comp off used");
+        }
       }
       if (!isPermission && !singleDate && endDate && !isValidDate(endDate)) {
         toast.error("Please enter a valid end date");
@@ -379,6 +394,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
         end_date: isPermission || singleDate ? startDate : (endDate || startDate),
         leave_category: isPermission ? "permission" : effectiveCategory,
       };
+      if (isCompOff) payload.comp_off_for = compOffFor;
       if (useHalfDay) {
         payload.is_half_day = true;
         payload.half_day_period = halfDayPeriod;
@@ -440,6 +456,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
     },
     { value: "on_duty", label: "On Duty", disabled: false, hint: "Choose Full day, Half day, or a From–To time (one is required)." },
     { value: "work_from_home", label: "Work From Home", disabled: false, hint: "Request to work remotely from home." },
+    { value: "comp_off", label: "Comp Off", disabled: false, hint: "A day off in return for a day you worked (holiday / Sunday). Doesn't use your casual leave." },
     { value: "unauthorised_leave", label: "Unauthorised Leave", disabled: false },
     {
       value: "permission",
@@ -630,6 +647,14 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
                 </div>
               )}
 
+              {isCompOff && (
+                <div className="rounded-lg border border-primary/30 bg-accent-light/40 p-3">
+                  <label className="mb-1.5 block text-sm font-medium text-ink-primary">Comp Off for — the day you worked *</label>
+                  <Input type="date" value={compOffFor} max={new Date().toISOString().slice(0, 10)} onChange={(e) => setCompOffFor(e.target.value)} className="h-10" />
+                  <p className="mt-1 text-[11px] text-ink-muted">The holiday / Sunday / extra day you worked. Each worked day can be used for one Comp Off.</p>
+                </div>
+              )}
+
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-ink-primary">Reason</label>
                 <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="Explain your reason..." />
@@ -643,7 +668,8 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
                   (!!endDate && !isValidDate(endDate)) ||
                   !reason ||
                   (needsTime && (!startTime || !endTime)) ||
-                  (isOnDuty && !odMode)
+                  (isOnDuty && !odMode) ||
+                  (isCompOff && !compOffFor)
                 }
                 className="w-full h-11"
               >

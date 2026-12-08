@@ -13,7 +13,7 @@ import { mergedName } from "@/lib/personMerge";
 
 const PER_MONTH = 2;
 const PER_YEAR = 24;
-const NOT_PAID_LEAVE = new Set(["on_duty", "permission", "work_from_home", "late"]);
+const NOT_PAID_LEAVE = new Set(["on_duty", "permission", "work_from_home", "late", "comp_off"]);   // comp off doesn't use leave balance
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
