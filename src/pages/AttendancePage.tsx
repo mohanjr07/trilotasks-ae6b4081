@@ -1021,6 +1021,11 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
         .eq("status", "approved").is("reverted_at", null)
         .lte("start_date", to).gte("start_date", format(addDays(parseISO(from), -62), "yyyy-MM-dd"));
       const leaves = ((lv ?? []) as (OdRow & { employee_id: string })[]).filter((l) => (l.end_date ?? l.start_date) >= from);
+      // holidays from the Calendar (Government / Company / Optional) → shown as a holiday leave, not Absent
+      const { data: hol } = await (supabase as any).from("holidays").select("date, title, type").gte("date", from).lte("date", to);
+      const holidayOn = new Map<string, { title: string; type: string | null }>();
+      for (const h of (hol ?? []) as { date: string; title: string; type: string | null }[]) if (!holidayOn.has(h.date)) holidayOn.set(h.date, h);
+      const holidayName = (h: { title: string; type: string | null }) => `${h.type === "optional" ? "Optional holiday" : "Holiday"} – ${h.title}`;
 
       // everyone with punches in the range (+ every linked employee when exporting all companies)
       type Person = { id: string; name: string; company: string | null; userId: string | null };
@@ -1045,11 +1050,13 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
         const ot = hasOvertime(p.id);
         const leavesOn = (d: string) => leaves.filter((l) =>
           (l.employee_id === p.userId || l.employee?.biometric_code === p.id) && l.start_date <= d && (l.end_date ?? l.start_date) >= d);
-        let present = 0, absent = 0, onLeave = 0, missing = 0, lateDays = 0, hours = 0, otHours = 0;
+        let present = 0, absent = 0, onLeave = 0, holidays = 0, missing = 0, lateDays = 0, hours = 0, otHours = 0;
         const rows = days.map((d) => {
           const r = byKey.get(`${p.id}|${d}`);
           const lvs = leavesOn(d);
-          const leaveText = lvs.map((l) => leaveLabel(l) + (odText(l) ? ` (${odText(l)})` : "")).join(", ");
+          const hd = holidayOn.get(d);
+          const leaveText = [hd && r && (r.punch_in || r.punch_out) ? `${holidayName(hd)} (worked)` : "",
+            ...lvs.map((l) => leaveLabel(l) + (odText(l) ? ` (${odText(l)})` : ""))].filter(Boolean).join(", ");
           let status = "", fill: string | undefined;
           if (r?.source === "register") {
             const a = /^a(bsent)?$/i.test((r.status ?? "").trim());
@@ -1059,7 +1066,8 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
             present++;
             if (r.punch_in && lvs.some(isOd)) status = "Present · OD";
             else { status = r.punch_in ? "No punch-out" : "No punch-in"; fill = "amber"; missing++; }
-          } else if (lvs.length) { status = leaveLabel(lvs[0]); fill = isOd(lvs[0]) ? "blue" : "green"; onLeave++; }
+          } else if (hd) { status = holidayName(hd); fill = "green"; holidays++; }
+          else if (lvs.length) { status = leaveLabel(lvs[0]); fill = isOd(lvs[0]) ? "blue" : "green"; onLeave++; }
           else if (getDay(parseISO(d)) === 0) { status = "Sunday"; fill = "grey"; }
           else { status = "Absent"; fill = "red"; absent++; }
           const covered = (l: OdRow) => l.leave_category === "late" || (isFullDay(l) && l.type !== "leave") || (!!l.is_half_day && l.half_day_period !== "PM")
@@ -1087,17 +1095,17 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
           { header: "Hours", key: "hours", width: 10 }, { header: "Late by", key: "late", width: 10 },
           { header: "Left early", key: "early", width: 10 },
           ...(ot ? [{ header: "Overtime", key: "ot", width: 10 }] : []),
-          { header: "Status", key: "status", width: 16 }, { header: "Leave / OD / Permission", key: "leave", width: 34 },
+          { header: "Status", key: "status", width: 24 }, { header: "Leave / OD / Permission / Holiday", key: "leave", width: 34 },
         ];
         sheets.push({
           name: sheetName, columns: cols, rows,
           title: `${p.name} (ID ${p.id})`,
-          subtitle: `${range}${p.company ? " · " + p.company : ""} · Present ${present} · Absent ${absent} · Leave/OD ${onLeave} · Late ${lateDays}`,
+          subtitle: `${range}${p.company ? " · " + p.company : ""} · Present ${present} · Absent ${absent} · Leave/OD ${onLeave} · Holidays ${holidays} · Late ${lateDays}`,
           totals: { date: "TOTAL", hours: fmtHours(hours), late: `${lateDays} day${lateDays === 1 ? "" : "s"}`, ot: otHours ? fmtHours(otHours) : "",
-                    status: `P ${present} · A ${absent} · L ${onLeave}` },
+                    status: `P ${present} · A ${absent} · L ${onLeave} · H ${holidays}` },
         });
         summaryRows.push({
-          id: p.id, name: p.name, company: p.company ?? "", present, absent, leave: onLeave, missing, late: lateDays,
+          id: p.id, name: p.name, company: p.company ?? "", present, absent, leave: onLeave, holidays, missing, late: lateDays,
           hours: fmtHours(hours), ot: ot ? fmtHours(otHours) : "", _link: sheetName,
         });
       }
@@ -1108,7 +1116,8 @@ function RangeExportModal({ open, onClose, company }: { open: boolean; onClose: 
         columns: [
           { header: "ID", key: "id", width: 9 }, { header: "Name", key: "name", width: 26 }, { header: "Company", key: "company", width: 10 },
           { header: "Present", key: "present", width: 9 }, { header: "Absent", key: "absent", width: 9 },
-          { header: "Leave / OD", key: "leave", width: 10 }, { header: "Missing punch", key: "missing", width: 10 },
+          { header: "Leave / OD", key: "leave", width: 10 }, { header: "Holidays", key: "holidays", width: 9 },
+          { header: "Missing punch", key: "missing", width: 10 },
           { header: "Late days", key: "late", width: 9 }, { header: "Total hours", key: "hours", width: 12 },
           { header: "Overtime", key: "ot", width: 10 },
         ],
