@@ -375,8 +375,10 @@ export const FORM_SCHEMAS: FormSchema[] = [
       { key: "credit_period", label: "Credit Period", type: "text", placeholder: "e.g. 30 days" },
       { key: "referred_by", label: "Referred Person name", type: "text", wide: true },
     ],
+    attachments: { max: 10, label: "Other documents (PDF, Word, photos)" },
     tables: [{
       key: "checklist", label: "Checklist of Documents to be Submitted", serial: true,
+      rowAttachments: { label: "Attach document" },   // each checklist document can be uploaded on its own row
       fixedRows: [
         "Company registration Proof (CIN)", "GST Certificate", "Other GST Certificate (Optional)", "Company Pan card",
         "Cancelled Cheque", "Company Address Proof", "Udyog Aadhar (MSME)", "Directors Pan card (if Available)",

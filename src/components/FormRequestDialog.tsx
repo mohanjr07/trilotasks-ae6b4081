@@ -3,7 +3,7 @@
 // Authorized by = chosen from the dropdown.
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, Send, Eye, PencilLine, FileSpreadsheet, Download, Loader2 } from "lucide-react";
+import { Plus, Trash2, Send, Eye, PencilLine, FileSpreadsheet, Download, Loader2, Save } from "lucide-react";
 import { importFormExcel, downloadFormTemplate } from "@/lib/formExcelImport";
 import { FormAttachmentsEditor, type FormAttachment } from "@/components/FormAttachments";
 import FilledFormPreview from "@/components/FilledFormPreview";
@@ -139,6 +139,69 @@ export default function FormRequestDialog({
     if (key) setData((d) => (String(d.fields[key] ?? "").trim() ? d : { ...d, fields: { ...d.fields, [key]: name } }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, presetProjectId, allProjects.length, title]);
+  // ── Drafts: a new form can be saved and finished later (table form_drafts, one per person per form)
+  const draftFormId = !existing ? form?.id ?? null : null;
+  const [draftAt, setDraftAt] = useState<string | null>(null);      // when the draft was last saved
+  const [draftReady, setDraftReady] = useState(false);              // draft checked → autosave may run
+  const [draftSaving, setDraftSaving] = useState(false);
+  const draftPayload = () => ({ data, attachments, projectId, approver, authorizer });
+  useEffect(() => {
+    setDraftAt(null); setDraftReady(false);
+    if (!open || !draftFormId || !user) return;
+    let cancelled = false;
+    (async () => {
+      const { data: d } = await (supabase as any).from("form_drafts").select("payload, updated_at")
+        .eq("user_id", user.id).eq("form_id", draftFormId).maybeSingle();
+      if (cancelled) return;
+      const p = d?.payload;
+      if (p?.data) {
+        const base = emptyFormData(schema);
+        setData({ ...p.data, fields: { ...base.fields, ...(p.data.fields ?? {}) }, tables: { ...base.tables, ...(p.data.tables ?? {}) } });
+        setAttachments(p.attachments ?? []);
+        if (p.projectId) setProjectId(p.projectId);
+        if (p.approver) setApprover(p.approver);
+        if (p.authorizer) setAuthorizer(p.authorizer);
+        setDraftAt(d.updated_at);
+        toast.success("Your saved draft is back — carry on where you left off");
+      }
+      setDraftReady(true);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, draftFormId, user?.id]);
+  const saveDraft = async (silent = false) => {
+    if (!draftFormId || !user) return;
+    setDraftSaving(true);
+    const { data: d, error } = await (supabase as any).from("form_drafts")
+      .upsert({ user_id: user.id, form_id: draftFormId, form_title: title, payload: draftPayload(), updated_at: new Date().toISOString() }, { onConflict: "user_id,form_id" })
+      .select("updated_at").maybeSingle();
+    setDraftSaving(false);
+    if (error) {
+      if (!silent) toast.error(/does not exist|schema cache/i.test(error.message) ? "Drafts aren't set up yet — run TRILO_form_drafts.sql" : "Couldn't save the draft: " + error.message);
+      return;
+    }
+    setDraftAt(d?.updated_at ?? new Date().toISOString());
+    if (!silent) toast.success("Draft saved — open this form again any time to continue");
+  };
+  const discardDraft = async () => {
+    if (!draftFormId || !user) return;
+    if (!confirm("Discard this draft and start the form again?")) return;
+    await (supabase as any).from("form_drafts").delete().eq("user_id", user.id).eq("form_id", draftFormId);
+    const base = emptyFormData(schema);
+    if ("name" in base.fields && profile?.full_name) base.fields.name = profile.full_name;
+    setData(base); setAttachments([]); setProjectId(presetProjectId ?? ""); setDraftAt(null);
+  };
+  // autosave a few seconds after the last change (only once something has been typed)
+  useEffect(() => {
+    if (!open || !draftFormId || !draftReady) return;
+    const typed = Object.values(data.fields).some((v) => String(v ?? "").trim() && v !== profile?.full_name)
+      || Object.values(data.tables).some((rows) => rows.some(rowHasData)) || attachments.length > 0;
+    if (!typed) return;
+    const t = setTimeout(() => saveDraft(true), 4000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, attachments, projectId, approver, authorizer, open, draftFormId, draftReady]);
+
   // new form: pre-select the usual approver once the people list has loaded
   useEffect(() => {
     if (open && !existing && !approver && defaultApproverId) setApprover(defaultApproverId);
@@ -220,6 +283,8 @@ export default function FormRequestDialog({
       return id as string;
     },
     onSuccess: (id) => {
+      if (draftFormId && user) (supabase as any).from("form_drafts").delete().eq("user_id", user.id).eq("form_id", draftFormId).then(() => {});
+      setDraftReady(false);
       qc.invalidateQueries({ queryKey: ["form-requests"] });
       qc.invalidateQueries({ queryKey: ["production-forms"] });
       toast.success(approvalStep
@@ -339,7 +404,12 @@ export default function FormRequestDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex justify-end -mt-2">
+        <div className="flex items-center justify-end gap-2 -mt-2">
+          {draftFormId && (
+            <span className="mr-auto text-xs text-ink-muted">
+              {draftSaving ? "Saving draft…" : draftAt ? <>Draft saved {new Date(draftAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })} · <button type="button" onClick={discardDraft} className="underline hover:text-destructive">Discard draft</button></> : "Saved automatically as a draft while you fill"}
+            </span>
+          )}
           <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => setPreview((v) => !v)}>
             {preview ? <><PencilLine className="h-4 w-4" /> Back to editing</> : <><Eye className="h-4 w-4" /> Preview on the form</>}
           </Button>
@@ -479,7 +549,7 @@ export default function FormRequestDialog({
                       {t.rowAttachments && (
                         <div className="mt-2">
                           <FormAttachmentsEditor compact max={5} userId={user?.id ?? ""}
-                            label={`${t.rowAttachments.label ?? "Bill"}${billRequired(t, r) ? " *" : " (optional for cash)"}`}
+                            label={`${t.rowAttachments.label ?? "Bill"}${billRequired(t, r) ? " *" : t.rowAttachments.optionalWhen ? " (optional for cash)" : " (optional)"}`}
                             value={rowBills(r)} onChange={(v) => setCell(t.key, i, ROW_BILLS, JSON.stringify(v))} />
                         </div>
                       )}
@@ -559,7 +629,13 @@ export default function FormRequestDialog({
           </div>
 
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={onClose}>{draftAt ? "Close" : "Cancel"}</Button>
+            {draftFormId && (
+              <Button type="button" variant="outline" className="gap-1.5" disabled={draftSaving || submit.isPending}
+                onClick={async () => { await saveDraft(false); onClose(); }}>
+                {draftSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save draft
+              </Button>
+            )}
             <Button type="submit" disabled={submit.isPending} className="gap-1.5">
               <Send className="h-4 w-4" /> {submit.isPending ? "Sending…" : `${existing ? "Resubmit" : "Send"} for ${approvalStep || schema.reviewer ? "approval" : "authorization"}`}
             </Button>
