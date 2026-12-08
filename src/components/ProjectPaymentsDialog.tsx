@@ -283,8 +283,24 @@ type MoveTo = {
 
 function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row[]; names: Record<string, string>; projectName?: (id: string | null) => string; moveTo?: MoveTo; poNumber?: (id?: string | null) => string | null }) {
   const [filter, setFilter] = useState<"spend" | "pending" | "rejected" | "all">("all");
+  const [q, setQ] = useState("");
+  const [month, setMonth] = useState("all");          // "yyyy-MM"
+  const [kind, setKind] = useState<"all" | "salary" | "other">("all");
+  const [who, setWho] = useState("all");              // requester
+  const isSalary = (r: Row) => (r.bill_path ?? "").startsWith("nobill/payslip/") || /^Salary – /.test(r.purpose ?? "");
+  const months = useMemo(() => Array.from(new Set(rows.map((r) => r.created_at.slice(0, 7)))).sort().reverse(), [rows]);
+  const requesters = useMemo(() => Array.from(new Set(rows.filter((r) => !isImported(r)).map((r) => r.requester_id)))
+    .map((id) => ({ id, name: names[id] ?? "—" })).sort((a, b) => a.name.localeCompare(b.name)), [rows, names]);
+  const hasSalary = rows.some(isSalary);
   const shown = rows.filter((r) =>
-    filter === "all" ? true : filter === "spend" ? isSpend(r.status) : filter === "pending" ? isPending(r.status) : r.status === "rejected");
+    (filter === "all" ? true : filter === "spend" ? isSpend(r.status) : filter === "pending" ? isPending(r.status) : r.status === "rejected")
+    && (month === "all" || r.created_at.slice(0, 7) === month)
+    && (kind === "all" || (kind === "salary" ? isSalary(r) : !isSalary(r)))
+    && (who === "all" || r.requester_id === who)
+    && (!q.trim() || `${r.purpose} ${names[r.requester_id] ?? ""} ${r.paid_from ?? ""} ${r.amount}`.toLowerCase().includes(q.trim().toLowerCase())));
+  const filtered = q.trim() || month !== "all" || kind !== "all" || who !== "all";
+  const shownTotal = shown.reduce((t, r) => t + Number(r.amount || 0), 0);
+  const sel = "h-8 rounded-md border border-input bg-background px-2 text-xs text-ink-primary";
   return (
     <div>
       <div className="mb-2 flex flex-wrap items-center gap-1.5">
@@ -296,6 +312,38 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
           </button>
         ))}
       </div>
+      {/* filters: search, month, salaries / other expenses, requested by */}
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[160px] flex-1">
+          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search purpose, person, amount…"
+            className="h-8 w-full rounded-md border border-input bg-background pl-8 pr-2 text-xs text-ink-primary" />
+        </div>
+        <select aria-label="Month" value={month} onChange={(e) => setMonth(e.target.value)} className={sel}>
+          <option value="all">All months</option>
+          {months.map((m) => <option key={m} value={m}>{format(new Date(m + "-01T00:00:00"), "MMM yyyy")}</option>)}
+        </select>
+        {hasSalary && (
+          <select aria-label="Type" value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} className={sel}>
+            <option value="all">Salaries + expenses</option>
+            <option value="salary">Salaries only</option>
+            <option value="other">Expenses (no salaries)</option>
+          </select>
+        )}
+        {requesters.length > 1 && (
+          <select aria-label="Requested by" value={who} onChange={(e) => setWho(e.target.value)} className={sel}>
+            <option value="all">Anyone</option>
+            {requesters.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        )}
+        {filtered && (
+          <button type="button" onClick={() => { setQ(""); setMonth("all"); setKind("all"); setWho("all"); }}
+            className="h-8 rounded-md px-2 text-xs text-ink-muted hover:text-ink-primary hover:bg-muted">Clear</button>
+        )}
+      </div>
+      {(filtered || filter !== "all") && (
+        <p className="mb-2 text-xs text-ink-muted">{shown.length} of {rows.length} · <span className="font-semibold text-ink-primary">{formatINR(shownTotal)}</span></p>
+      )}
       {!shown.length ? (
         <p className="rounded-lg border border-dashed border-border py-6 text-center text-sm text-ink-muted">
           {rows.length ? "Nothing in this list." : "No payment requests for this project yet."}
