@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { canSeeLeads, leadProjectDraft, type Lead } from "@/lib/leadsAccess";
 import { motion, AnimatePresence } from "framer-motion";
@@ -6,7 +6,7 @@ import { CalendarDays,
   Plus, X, ChevronDown, ChevronRight, FolderKanban,
   MoreVertical, Pencil, Trash2, UserPlus, GripVertical, Check,
   CheckSquare, ArrowLeft, IndianRupee, ReceiptText, FileStack,
-  FolderOpen, Handshake, Lock, CheckCircle2,
+  FolderOpen, Handshake, Lock, CheckCircle2, TrendingUp,
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -61,6 +61,11 @@ const SALES_ORDER_VIEWER_EMAILS = ["aiswarya.v@triloautomation.com", "harishkann
 /** Only these people can create projects and edit a project's details (also enforced in the database). */
 const PROJECT_EDITOR_EMAILS = ["anu@triloautomation.com", "anuvenkatachalam14@gmail.com"];
 
+/** Project profit (Sales Orders − expenses): admins and these people only. */
+const PROFIT_VIEWER_EMAILS = ["anu@triloautomation.com", "anuvenkatachalam14@gmail.com"];
+type Profit = { so: number; spent: number; profit: number; pct: number | null };
+const inrShort = (n: number) => (n < 0 ? "−" : "") + "₹" + Math.round(Math.abs(n)).toLocaleString("en-IN");
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 export default function ProjectsPage() {
   const { isAdmin, user, profile } = useAuth();
@@ -79,6 +84,8 @@ export default function ProjectsPage() {
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set());
   const [expensesOpen, setExpensesOpen] = useState(false);
   const [salesOpen, setSalesOpen] = useState(false);
+  const [profitOpen, setProfitOpen] = useState(false);
+  const canSeeProfit = ["admin", "super_admin"].includes(profile?.role ?? "") || PROFIT_VIEWER_EMAILS.includes((profile?.email ?? "").toLowerCase());
   // Leads → project requests (Anu creates the project for a converted lead)
   const isLeadsUser = canSeeLeads(profile as any);
   const canConvert = isLeadsUser || canEditProjects;
@@ -107,6 +114,33 @@ export default function ProjectsPage() {
 
   const { data: allOrders = [] } = usePurchaseOrders(true);   // empty for people who can't see POs
   const { data: poAllocs = [] } = usePOAllocations(true);    // POs shared with other projects show on those too
+  // Profit = Sales Order value − approved expenses (payments) of the project
+  const { data: spendByProject = {} } = useQuery({
+    queryKey: ["project-spend"],
+    enabled: canSeeProfit,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const out: Record<string, number> = {};
+      for (let off = 0; ; off += 1000) {
+        const { data, error } = await (supabase as any).from("payment_requests").select("project_id, amount")
+          .eq("status", "approved").not("project_id", "is", null).range(off, off + 999);
+        if (error) break;
+        for (const r of data ?? []) out[r.project_id] = (out[r.project_id] ?? 0) + Number(r.amount || 0);
+        if (!data || data.length < 1000) break;
+      }
+      return out;
+    },
+  });
+  const profitByProject = useMemo(() => {
+    const so: Record<string, number> = {};
+    for (const o of allOrders) if (o.kind === "customer" && o.project_id) so[o.project_id] = (so[o.project_id] ?? 0) + Number(o.value || 0);
+    const out: Record<string, Profit> = {};
+    for (const id of new Set([...Object.keys(so), ...Object.keys(spendByProject)])) {
+      const v = so[id] ?? 0, sp = (spendByProject as Record<string, number>)[id] ?? 0;
+      out[id] = { so: v, spent: sp, profit: v - sp, pct: v > 0 ? Math.round(((v - sp) / v) * 1000) / 10 : null };
+    }
+    return out;
+  }, [allOrders, spendByProject]);
   const { data: projects = [], isLoading } = useQuery<Project[]>({
     queryKey: ["projects"],
     queryFn: async () => {
@@ -192,6 +226,11 @@ export default function ProjectsPage() {
               <ReceiptText className="h-4 w-4" /> <span className="sm:hidden">SOs</span><span className="hidden sm:inline">Sales Orders</span>
             </Button>
           )}
+          {canSeeProfit && (
+            <Button variant="outline" onClick={() => setProfitOpen(true)} className="h-10 flex-1 gap-2 rounded-full sm:flex-none sm:rounded-md">
+              <TrendingUp className="h-4 w-4" /> Profit
+            </Button>
+          )}
           {canEditProjects && (
             <Button onClick={() => setCreateOpen(true)} className="h-10 flex-1 gap-2 rounded-full sm:flex-none sm:rounded-md">
               <Plus className="h-4 w-4" /> <span className="sm:hidden">New</span><span className="hidden sm:inline">New Project</span>
@@ -246,6 +285,7 @@ export default function ProjectsPage() {
                 projectTeams={projectTeams}
                 projectMembers={projectMembers}
                 projectPOs={posOfProject(project.id, allOrders, poAllocs).filter((o) => o.kind === "vendor")}
+                profit={canSeeProfit ? profitByProject[project.id] : undefined}
                 allProfiles={allProfiles}
                 isAdmin={isAdmin}
                 canEdit={canEditProjects}
@@ -270,6 +310,9 @@ export default function ProjectsPage() {
       {(canSeePayments || canEditProjects || canSeeSalesOrders) && (
         <SalesOrdersDialog open={salesOpen} onClose={() => setSalesOpen(false)} projects={projects} canEdit={profile?.role === "admin" || profile?.role === "super_admin" || canEditProjects} />
       )}
+      {canSeeProfit && (
+        <ProjectProfitDialog open={profitOpen} onClose={() => setProfitOpen(false)} projects={projects} profit={profitByProject} />
+      )}
       {(canSeePayments || poOnly) && <ProjectExpensesDialog open={expensesOpen} onClose={() => setExpensesOpen(false)} projects={projects} poOnly={poOnly} />}
       {canEditProjects && (
         <ProjectFormModal open={createOpen} onClose={() => setCreateOpen(false)} />
@@ -286,7 +329,7 @@ export default function ProjectsPage() {
 
 // ─── Project Card ─────────────────────────────────────────────────────────────
 function ProjectCard({
-  project, projectTeams, projectMembers, projectPOs = [], allProfiles,
+  project, projectTeams, projectMembers, projectPOs = [], allProfiles, profit,
   isAdmin, canEdit = false, canConvert = false, canSetNumber = false, showNames = false, isExpanded, currentUserId, onToggle, onEdit, onDelete,
 }: {
   canEdit?: boolean;
@@ -295,6 +338,7 @@ function ProjectCard({
   showNames?: boolean;
   project: Project;
   projectPOs?: PO[];
+  profit?: Profit;                 // admins + Anu only
   projectTeams: ProjectTeam[];
   projectMembers: ProjectMember[];
   allProfiles: Profile[];
@@ -426,6 +470,12 @@ function ProjectCard({
             <h2 className="font-heading text-base font-bold text-ink-primary leading-snug">{project.name}</h2>
             {showNames && project.project_number && (
               <span className="rounded-pill border border-primary/30 bg-primary/5 px-2 py-0.5 text-xs font-semibold text-primary">#{project.project_number}{project.sub_project_number ? ` / ${project.sub_project_number}` : ""}</span>
+            )}
+            {profit && (profit.so > 0 || profit.spent > 0) && (
+              <span title={`Sales Orders ${inrShort(profit.so)} − Expenses ${inrShort(profit.spent)}`}
+                className={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-xs font-semibold ${profit.profit >= 0 ? "border-success/40 bg-success/10 text-success" : "border-destructive/40 bg-destructive/10 text-destructive"}`}>
+                <TrendingUp className="h-3 w-3" /> {profit.profit >= 0 ? "Profit" : "Loss"} {inrShort(profit.profit)}{profit.pct != null ? ` · ${profit.pct}%` : ""}
+              </span>
             )}
             {showNames && canSetNumber && !project.project_number && (
               <button type="button" onClick={(e) => { e.stopPropagation(); setNumberOpen(true); }}
@@ -1360,6 +1410,61 @@ function ProjectNumberDialog({ project, showName, onClose }: { project: Project;
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button onClick={save} disabled={saving}>Save</Button>
         </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Profit per project (admins + Anu) ────────────────────────────────────────
+function ProjectProfitDialog({ open, onClose, projects, profit }: {
+  open: boolean; onClose: () => void; projects: Project[]; profit: Record<string, Profit>;
+}) {
+  const [q, setQ] = useState("");
+  const rows = projects
+    .map((p) => ({ p, v: profit[p.id] ?? { so: 0, spent: 0, profit: 0, pct: null } }))
+    .filter(({ p, v }) => (v.so > 0 || v.spent > 0) && (!q.trim() || `${p.name} ${p.project_number ?? ""}`.toLowerCase().includes(q.toLowerCase())))
+    .sort((a, b) => b.v.so - a.v.so);
+  const tot = rows.reduce((t, { v }) => ({ so: t.so + v.so, spent: t.spent + v.spent }), { so: 0, spent: 0 });
+  const totProfit = tot.so - tot.spent;
+  const tone = (n: number) => (n >= 0 ? "text-success" : "text-destructive");
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-3xl max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Project profit</DialogTitle>
+          <DialogDescription>Profit = Sales Order value − approved expenses (payments) of the project.</DialogDescription>
+        </DialogHeader>
+        <div className="grid grid-cols-3 gap-2 text-center">
+          {[["Sales Orders", tot.so, "text-ink-primary"], ["Expenses", tot.spent, "text-ink-primary"], [totProfit >= 0 ? "Profit" : "Loss", totProfit, tone(totProfit)]].map(([l, v, c]) => (
+            <div key={l as string} className="rounded-lg border border-border bg-muted/30 p-2">
+              <p className="text-[11px] text-ink-muted">{l as string}</p>
+              <p className={`font-heading text-sm sm:text-base font-bold tabular-nums ${c as string}`}>{inrShort(v as number)}</p>
+            </div>
+          ))}
+        </div>
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search project" className="h-9" />
+        {rows.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink-muted">No projects with Sales Orders or expenses yet.</p>
+        ) : (
+          <div className="divide-y divide-border rounded-lg border border-border">
+            <div className="hidden sm:grid grid-cols-[1fr_120px_120px_130px] gap-2 bg-muted/40 px-3 py-2 text-xs font-medium text-ink-muted">
+              <span>Project</span><span className="text-right">Sales Orders</span><span className="text-right">Expenses</span><span className="text-right">Profit</span>
+            </div>
+            {rows.map(({ p, v }) => (
+              <div key={p.id} className="grid grid-cols-2 sm:grid-cols-[1fr_120px_120px_130px] gap-x-2 gap-y-0.5 px-3 py-2 text-sm">
+                <span className="col-span-2 sm:col-span-1 min-w-0 truncate font-medium text-ink-primary">
+                  <span className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ backgroundColor: p.color }} />
+                  {p.name}{p.project_number ? <span className="ml-1 text-xs text-ink-muted">#{p.project_number}</span> : null}
+                </span>
+                <span className="text-xs sm:text-sm text-ink-secondary sm:text-right tabular-nums"><span className="sm:hidden text-ink-muted">SO </span>{inrShort(v.so)}</span>
+                <span className="text-xs sm:text-sm text-ink-secondary text-right tabular-nums"><span className="sm:hidden text-ink-muted">Spent </span>{inrShort(v.spent)}</span>
+                <span className={`col-span-2 sm:col-span-1 text-right font-semibold tabular-nums ${tone(v.profit)}`}>
+                  {inrShort(v.profit)}{v.pct != null ? <span className="ml-1 text-xs font-normal">({v.pct}%)</span> : null}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
