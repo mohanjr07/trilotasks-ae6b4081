@@ -194,6 +194,7 @@ export default function AttendancePage() {
   const dailyQ = useQuery({
     queryKey: ["attendance-daily", isAdminView, date, month, user?.id, company],
     enabled: view === "daily" && !!user,
+    refetchInterval: 60_000,   // attendance isn't "live" (saves realtime messages) — refresh every minute instead
     queryFn: async () => {
       let q = byCompany(db.from("attendance").select("*"));
       q = isAdminView

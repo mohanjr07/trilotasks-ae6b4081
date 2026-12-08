@@ -30,6 +30,18 @@ const TABLE_KEYS: Array<[RegExp, RegExp]> = [
   [/^pp_/, /^pp-|pending-counts/],
 ];
 
+/** Tables whose changes refresh open screens (must also be in the supabase_realtime publication). */
+const LIVE_TABLES = [
+  "tasks", "task_assignees", "task_comments", "task_attachments", "task_columns",
+  "form_requests", "form_stage_map", "production_forms",
+  "payment_requests", "purchase_orders", "so_entries",
+  "leave_requests", "holidays", "overtime_entries", "overtime_members",
+  "projects", "project_members", "project_teams", "profiles",
+  "assets", "user_documents", "kra_kpi", "payslips", "announcements",
+  "team_meetings", "team_meeting_participants",
+  "pp_plans", "pp_tasks", "pp_approvals", "pp_bom_items", "pp_bom_parts", "pp_history",
+];
+
 export default function LiveSync() {
   const qc = useQueryClient();
   const { user } = useAuth();
@@ -59,13 +71,17 @@ export default function LiveSync() {
     };
     const schedule = () => { window.clearTimeout(timer); timer = window.setTimeout(flush, 800); };
 
-    const channel = supabase
-      .channel(`live-sync-${user.id}`)
-      .on("postgres_changes", { event: "*", schema: "public" }, (payload: any) => {
-        if (payload?.table) pending.add(String(payload.table)); else everything = true;
-        schedule();
-      })
-      .subscribe();
+    // Listen table by table instead of "every table": notifications are left out on purpose —
+    // the bell already listens to the person's own NEW notifications, and the many
+    // "read" / "e-mail sent" updates on notifications don't need to reach every screen.
+    // (Fewer realtime messages — the free plan allows 2 million a month.)
+    const onChange = (payload: any) => {
+      if (payload?.table) pending.add(String(payload.table)); else everything = true;
+      schedule();
+    };
+    let channel = supabase.channel(`live-sync-${user.id}`);
+    for (const table of LIVE_TABLES) channel = channel.on("postgres_changes", { event: "*", schema: "public", table }, onChange);
+    channel.subscribe();
     const onVisible = () => { if (document.visibilityState === "visible") flush(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
