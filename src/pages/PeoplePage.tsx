@@ -81,9 +81,12 @@ function workingDaysSoFar(monthStart: Date, monthEnd: Date): Date[] {
 // counted within [monthStart, cappedEnd].
 function leaveDaysInMonth(l: LeaveRow, monthStart: Date, cappedEnd: Date): number {
   if (l.status !== "approved" || l.reverted_at) return 0;
-  // WFH is considered present — does not reduce attendance
-  if (l.leave_category?.toLowerCase().includes("work_from_home") ||
-      l.leave_category?.toLowerCase() === "wfh") return 0;
+  const cat = (l.leave_category ?? "").toLowerCase();
+  // Counted as PRESENT — they don't reduce attendance:
+  //   WFH, On Duty (working away from office), Late (came in late), Comp Off (a day off earned by working a holiday)
+  if (cat.includes("work_from_home") || cat === "wfh") return 0;
+  if (cat === "on_duty" || (l.type as string) === "on_duty") return 0;
+  if (cat === "late" || cat === "comp_off") return 0;
   if (l.type === "permission") {
     // Permissions are partial-day — count as 0.25 day if the date falls in window.
     const d = parseISO(l.start_date);

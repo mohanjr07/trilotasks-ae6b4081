@@ -238,7 +238,7 @@ export default function AdminLeavePage() {
                 )}
               </p>
               <p className="text-xs text-ink-muted">
-                {req.leave_category === "casual_leave" ? "Casual Leave" : req.leave_category === "comp_off" ? `Comp Off${req.comp_off_for ? ` (for ${new Date(req.comp_off_for + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })})` : ""}` : req.leave_category === "on_duty" ? "On Duty" : req.leave_category === "work_from_home" ? "Work From Home" : req.leave_category === "unauthorised_leave" ? "Unauthorised Leave" : req.leave_category === "late" ? "Late" : req.leave_category === "permission" || req.type === "permission" ? "Permission" : req.leave_category ?? req.type}
+                {req.leave_category === "casual_leave" ? "Casual Leave" : req.leave_category === "late_half_day" ? "Late half-day" : req.leave_category === "comp_off" ? `Comp Off${req.comp_off_for ? ` (for ${new Date(req.comp_off_for + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })})` : ""}` : req.leave_category === "on_duty" ? "On Duty" : req.leave_category === "work_from_home" ? "Work From Home" : req.leave_category === "unauthorised_leave" ? "Unauthorised Leave" : req.leave_category === "late" ? "Late" : req.leave_category === "permission" || req.type === "permission" ? "Permission" : req.leave_category ?? req.type}
                 {" · "}
                 {req.start_date && format(new Date(req.start_date), "MMM d")}
                 {req.end_date && req.end_date !== req.start_date && `–${format(new Date(req.end_date), "MMM d")}`}
@@ -320,6 +320,7 @@ function LeaveDetailModal({ request, onClose }: { request: any; onClose: () => v
 
   const leaveTypeLabel =
     request.leave_category === "casual_leave" ? "Casual Leave"
+    : request.leave_category === "late_half_day" ? "Late half-day (2 late days)"
     : request.leave_category === "comp_off" ? `Comp Off${request.comp_off_for ? ` (for ${new Date(request.comp_off_for + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })})` : ""}`
     : request.leave_category === "on_duty" ? "On Duty"
     : request.leave_category === "work_from_home" ? "Work From Home"
