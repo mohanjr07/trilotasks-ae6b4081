@@ -251,7 +251,7 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
               )}
               {tplState === "ready" && (
                 <>
-                  <p className="text-[11px] text-ink-muted">{spot ? "The red number shows where it prints. Tap the page to move it." : "Tap the page where the number should go."}</p>
+                  <p className="text-[11px] text-ink-muted">{spot ? "The number in the dashed box shows exactly how it prints. Tap the page to move it." : "Tap the page where the number should go."}</p>
                   <div className="relative mx-auto cursor-crosshair border border-border bg-white" style={{ width: PREVIEW_W }} onClick={placeAt}>
                     <canvas ref={canvasRef} className="block" />
                     {spot?.cover && page && (
@@ -259,7 +259,7 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
                         style={{ left: spot.cover.x * page.scale, top: (page.height - spot.cover.y - spot.cover.h) * page.scale, width: spot.cover.w * page.scale, height: spot.cover.h * page.scale }} />
                     )}
                     {spot && page && (
-                      <span className="pointer-events-none absolute whitespace-nowrap text-red-600 leading-none"
+                      <span className="pointer-events-none absolute whitespace-nowrap text-black leading-none outline outline-1 outline-dashed outline-sky-500 outline-offset-2"
                         style={{ left: spot.x * page.scale, top: (page.height - spot.y) * page.scale - spot.size * page.scale * 0.8, fontSize: spot.size * page.scale,
                           fontFamily: fontFile ? `${PREVIEW_FONT}, sans-serif` : "Helvetica, Arial, sans-serif" }}>
                         {first}
