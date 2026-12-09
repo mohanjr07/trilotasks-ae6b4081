@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { saveFile } from "@/lib/nativeFiles";
-import { findRefSpot, stampNumbers, renderPdfPage, SPOT_VERSION, type RefSpot } from "@/lib/pdfStamp";
+import { findRefSpot, stampNumbers, renderPdfPage, stampText, SPOT_VERSION, type RefSpot } from "@/lib/pdfStamp";
 import {
   formatRefNumber, loadDocxZip, getXmlPart, setWordBookmarkText, loadWorkbook, setCellValue, workbookToBlob,
   type WordFieldLocator, type ExcelFieldLocator,
@@ -135,7 +135,9 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
     const s: RefSpot = {
       v: SPOT_VERSION,
       cover: spot?.cover,
-      font: spot?.font,                                   // the old printed number stays hidden
+      font: spot?.font,
+      before: spot?.before,
+      after: spot?.after,                                   // the old printed number stays hidden
       page: spot?.page ?? 0,
       x: Math.max(0, (e.clientX - r.left) / page.scale),
       y: page.height - (e.clientY - r.top) / page.scale - size * 0.35,   // click = middle of the text
@@ -262,7 +264,7 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
                       <span className="pointer-events-none absolute whitespace-nowrap text-black leading-none outline outline-1 outline-dashed outline-sky-500 outline-offset-2"
                         style={{ left: spot.x * page.scale, top: (page.height - spot.y) * page.scale - spot.size * page.scale * 0.8, fontSize: spot.size * page.scale,
                           fontFamily: fontFile ? `${PREVIEW_FONT}, sans-serif` : "Helvetica, Arial, sans-serif" }}>
-                        {first}
+                        {stampText(spot, first)}
                       </span>
                     )}
                   </div>

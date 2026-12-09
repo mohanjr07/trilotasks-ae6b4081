@@ -37,7 +37,14 @@ export type RefSpot = {
   v?: number; page: number; x: number; y: number; size: number; label: string;
   cover?: { x: number; y: number; w: number; h: number };
   font?: string;          // font of the number already in the PDF, e.g. "Aptos"
+  before?: string;        // text printed together with the old number (e.g. " R0" in "TRILO/MOF/040 R0") — kept
+  after?: string;
 };
+
+/** What actually gets printed for one copy. */
+export function stampText(spot: RefSpot, ref: string): string {
+  return spot.cover ? `${spot.before ?? ""}${ref}${spot.after ?? ""}` : ref;
+}
 
 /** "AAAAAG+Aptos-Bold" → "Aptos-Bold" */
 async function fontOf(page: any, fontId: string): Promise<string | undefined> {
@@ -69,7 +76,10 @@ export async function findRefSpot(pdf: ArrayBuffer, prefix?: string): Promise<Re
         const [a, , , d, x, y] = hit.transform as number[];
         const size = Math.abs(d) || Math.abs(a) || 10;
         const font = await fontOf(page, hit.fontName);
-        return { v: SPOT_VERSION, page: p - 1, x, y, size, label: hit.str.trim(), font, cover: { x: x - 1, y: y - size * 0.3, w: hit.width + 2, h: size * 1.25 } };
+        const m = re.exec(hit.str)!;
+        const before = hit.str.slice(0, m.index).trimStart();
+        const after = hit.str.slice(m.index + m[0].length).trimEnd();
+        return { v: SPOT_VERSION, page: p - 1, x, y, size, label: hit.str.trim(), font, before, after, cover: { x: x - 1, y: y - size * 0.3, w: hit.width + 2, h: size * 1.25 } };
       }
     } catch { /* fall through to labels */ }
   }
@@ -120,9 +130,9 @@ export async function stampNumbers(pdf: ArrayBuffer, refs: string[], spot: RefSp
       out.addPage(pg);
       if (k === spot.page && spot.cover) {
         const c = spot.cover;
-        pg.drawRectangle({ x: c.x, y: c.y, width: Math.max(c.w, font.widthOfTextAtSize(refs[i], spot.size) + 2), height: c.h, color: rgb(1, 1, 1) });
+        pg.drawRectangle({ x: c.x, y: c.y, width: Math.max(c.w, font.widthOfTextAtSize(stampText(spot, refs[i]), spot.size) + 2), height: c.h, color: rgb(1, 1, 1) });
       }
-      if (k === spot.page) pg.drawText(refs[i], { x: spot.x, y: spot.y, size: spot.size, font, color: rgb(0, 0, 0) });
+      if (k === spot.page) pg.drawText(stampText(spot, refs[i]), { x: spot.x, y: spot.y, size: spot.size, font, color: rgb(0, 0, 0) });
     });
     onProgress?.(i + 1);
   }
