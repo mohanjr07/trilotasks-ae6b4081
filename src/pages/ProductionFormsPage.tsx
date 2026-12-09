@@ -15,7 +15,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { FileSpreadsheet, FileText, Plus, Trash2, FolderOpen, Loader2, History, Send, ClipboardCheck } from "lucide-react";
+import { FileSpreadsheet, FileText, Plus, Trash2, FolderOpen, Loader2, History, Send, ClipboardCheck, Layers } from "lucide-react";
+import BulkFormDownloadDialog from "@/components/BulkFormDownloadDialog";
 import { Link } from "react-router-dom";
 import FormRequestDialog from "@/components/FormRequestDialog";
 import EmptyState from "@/components/EmptyState";
@@ -44,7 +45,11 @@ export type ProductionForm = {
 };
 
 export default function ProductionFormsPage() {
-  const { isAdmin } = useAuth();
+  const { isAdmin, profile } = useAuth();
+  // Bulk download with running numbers (Material IN / OUT): admins and Hari only
+  const canBulk = ["admin", "super_admin"].includes(profile?.role ?? "") || (profile?.email ?? "").toLowerCase() === "hari@triloautomation.com";
+  const isBulkForm = (f: ProductionForm) => f.ref_number_enabled && /material\s*(in|out)/i.test(f.title);
+  const [bulkForm, setBulkForm] = useState<ProductionForm | null>(null);
   const queryClient = useQueryClient();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
@@ -169,6 +174,11 @@ export default function ProductionFormsPage() {
                   <Button variant="outline" onClick={() => setEditingForm(form)} className="gap-2 w-full">
                     <FolderOpen className="h-4 w-4 shrink-0" /> Open blank form
                   </Button>
+                  {canBulk && isBulkForm(form) && (
+                    <Button variant="outline" onClick={() => setBulkForm(form)} className="gap-2 w-full border-primary/40 text-primary hover:bg-primary/5">
+                      <Layers className="h-4 w-4 shrink-0" /> Bulk download (numbered)
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -190,6 +200,11 @@ export default function ProductionFormsPage() {
         form={requestingForm}
         onSubmitted={() => queryClient.invalidateQueries({ queryKey: ["production_forms"] })}
       />
+
+      {bulkForm && (
+        <BulkFormDownloadDialog form={bulkForm} onClose={() => setBulkForm(null)}
+          onDone={() => queryClient.invalidateQueries({ queryKey: ["production_forms"] })} />
+      )}
 
       {editingForm && (
         <ProductionFormEditDialog
