@@ -28,12 +28,31 @@ async function pdfLib(): Promise<any> {
   return (window as any).PDFLib;
 }
 
-export type RefSpot = { page: number; x: number; y: number; size: number; label: string };
+/** cover = an old number already printed in the PDF, blanked out before the new one is written. */
+export type RefSpot = { v?: number; page: number; x: number; y: number; size: number; label: string; cover?: { x: number; y: number; w: number; h: number } };
+export const SPOT_VERSION = 2;
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Where the number goes: just after "Ref No :" (or "Ref. No.", "Serial No", "S.No" …) on the first page that has it. */
-export async function findRefSpot(pdf: ArrayBuffer): Promise<RefSpot> {
+export async function findRefSpot(pdf: ArrayBuffer, prefix?: string): Promise<RefSpot> {
   const lib = await pdfjs();
   const doc = await lib.getDocument({ data: new Uint8Array(pdf.slice(0)) }).promise;
+  // 1. a running number already printed (e.g. "TRILO/MIF/063") → print over it, same place, same size
+  if (prefix && prefix.trim()) {
+    const re = new RegExp(`${esc(prefix.trim())}\\s*\\d+`, "i");
+    try {
+      for (let p = 1; p <= doc.numPages; p++) {
+        const page = await doc.getPage(p);
+        const items = ((await page.getTextContent()).items as any[]).filter((it) => typeof it.str === "string" && it.str.trim());
+        const hit = items.find((it) => re.test(it.str));
+        if (!hit) continue;
+        const [a, , , d, x, y] = hit.transform as number[];
+        const size = Math.abs(d) || Math.abs(a) || 10;
+        return { v: SPOT_VERSION, page: p - 1, x, y, size, label: hit.str.trim(), cover: { x: x - 1, y: y - size * 0.3, w: hit.width + 2, h: size * 1.25 } };
+      }
+    } catch { /* fall through to labels */ }
+  }
+  // 2. otherwise just after a "Ref No :" style label
   const labels = [/\bRef(?:erence)?\.?\s*No\b\.?/i, /\bSerial\s*No\b\.?/i, /\bS\.?\s*No\b\.?/i, /\bForm\s*No\b\.?/i];
   try {
     for (const re of labels) {
@@ -52,7 +71,7 @@ export async function findRefSpot(pdf: ArrayBuffer): Promise<RefSpot> {
           const colon = items.find((it) => Math.abs(it.transform[5] - y) < 2 && it.transform[4] >= end - 1 && it.transform[4] - end < size * 1.5 && /^\s*[:\-]\s*$/.test(it.str));
           if (colon) end = colon.transform[4] + colon.width;
         }
-        return { page: p - 1, x: end + size * 0.5, y, size, label: hit.str.trim() };
+        return { v: SPOT_VERSION, page: p - 1, x: end + size * 0.5, y, size, label: hit.str.trim() };
       }
     }
   } finally {
@@ -72,6 +91,10 @@ export async function stampNumbers(pdf: ArrayBuffer, refs: string[], spot: RefSp
     const pages = await out.copyPages(src, idx);
     pages.forEach((pg: any, k: number) => {
       out.addPage(pg);
+      if (k === spot.page && spot.cover) {
+        const c = spot.cover;
+        pg.drawRectangle({ x: c.x, y: c.y, width: Math.max(c.w, font.widthOfTextAtSize(refs[i], spot.size) + 2), height: c.h, color: rgb(1, 1, 1) });
+      }
       if (k === spot.page) pg.drawText(refs[i], { x: spot.x, y: spot.y, size: spot.size, font, color: rgb(0, 0, 0) });
     });
     onProgress?.(i + 1);

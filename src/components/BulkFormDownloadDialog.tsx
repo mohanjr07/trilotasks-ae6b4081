@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { saveFile } from "@/lib/nativeFiles";
-import { findRefSpot, stampNumbers, renderPdfPage, type RefSpot } from "@/lib/pdfStamp";
+import { findRefSpot, stampNumbers, renderPdfPage, SPOT_VERSION, type RefSpot } from "@/lib/pdfStamp";
 import {
   formatRefNumber, loadDocxZip, getXmlPart, setWordBookmarkText, loadWorkbook, setCellValue, workbookToBlob,
   type WordFieldLocator, type ExcelFieldLocator,
@@ -58,7 +58,8 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
       let s: RefSpot | null = null;
       const { data: js } = await supabase.storage.from(BUCKET).download(spotPath);
       if (js) { try { s = JSON.parse(await js.text()); } catch { s = null; } }
-      if (!s) s = await findRefSpot(buf).catch(() => null);
+      if (s && s.v !== SPOT_VERSION) s = null;          // saved by the older version: find it again
+      if (!s) s = await findRefSpot(buf, form.ref_prefix).catch(() => null);
       if (off) return;
       setPdf(buf); setSpot(s); setTplState("ready");
     })().catch(() => !off && setTplState("missing"));
@@ -82,7 +83,7 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
       const buf = await file.arrayBuffer();
       const { error } = await supabase.storage.from(BUCKET).upload(pdfPath, file, { upsert: true, contentType: "application/pdf" });
       if (error) throw error;
-      const s = await findRefSpot(buf).catch(() => null);
+      const s = await findRefSpot(buf, form.ref_prefix).catch(() => null);
       if (s) await saveSpot(s);
       else await supabase.storage.from(BUCKET).remove([spotPath]);
       setPdf(buf); setSpot(s); setTplState("ready");
@@ -99,6 +100,8 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
     const r = e.currentTarget.getBoundingClientRect();
     const size = spot?.size ?? 11;
     const s: RefSpot = {
+      v: SPOT_VERSION,
+      cover: spot?.cover,                                   // the old printed number stays hidden
       page: spot?.page ?? 0,
       x: Math.max(0, (e.clientX - r.left) / page.scale),
       y: page.height - (e.clientY - r.top) / page.scale - size * 0.35,   // click = middle of the text
@@ -217,6 +220,10 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
                   <p className="text-[11px] text-ink-muted">{spot ? "The red number shows where it prints. Tap the page to move it." : "Tap the page where the number should go."}</p>
                   <div className="relative mx-auto cursor-crosshair border border-border bg-white" style={{ width: PREVIEW_W }} onClick={placeAt}>
                     <canvas ref={canvasRef} className="block" />
+                    {spot?.cover && page && (
+                      <span className="pointer-events-none absolute bg-white"
+                        style={{ left: spot.cover.x * page.scale, top: (page.height - spot.cover.y - spot.cover.h) * page.scale, width: spot.cover.w * page.scale, height: spot.cover.h * page.scale }} />
+                    )}
                     {spot && page && (
                       <span className="pointer-events-none absolute whitespace-nowrap font-sans font-semibold text-red-600 leading-none"
                         style={{ left: spot.x * page.scale, top: (page.height - spot.y) * page.scale - spot.size * page.scale * 0.8, fontSize: spot.size * page.scale }}>
