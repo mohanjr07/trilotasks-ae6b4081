@@ -25,6 +25,8 @@ import type { ProductionForm } from "@/pages/ProductionFormsPage";
 const MAX = 100;
 const BUCKET = "production-forms";
 const PREVIEW_W = 380;
+const FONT_PATH = "pdf-templates/number-font.ttf";      // one font for all forms (e.g. Aptos.ttf), uploaded once
+const PREVIEW_FONT = "BulkNumberFont";
 const safe = (s: string) => s.replace(/[\\/:*?"<>|]/g, "-").trim();
 
 export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form: ProductionForm; onClose: () => void; onDone: () => void }) {
@@ -45,8 +47,39 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
   const [spot, setSpot] = useState<RefSpot | null>(null);
   const [page, setPage] = useState<{ width: number; height: number; scale: number } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [fontFile, setFontFile] = useState<ArrayBuffer | null>(null);
+  const [fontBusy, setFontBusy] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const fontRef = useRef<HTMLInputElement>(null);
+
+  // the number font (same as in the form) — also used for the preview
+  const useFont = async (buf: ArrayBuffer) => {
+    try {
+      const face = new FontFace(PREVIEW_FONT, buf.slice(0));
+      await face.load();
+      (document as any).fonts.add(face);
+    } catch { /* preview falls back to the normal font */ }
+    setFontFile(buf);
+  };
+  useEffect(() => {
+    supabase.storage.from(BUCKET).download(FONT_PATH).then(async ({ data }) => { if (data) await useFont(await data.arrayBuffer()); }).catch(() => {});
+  }, []);
+  const uploadFont = async (file: File) => {
+    if (!/\.(ttf|otf)$/i.test(file.name)) { toast.error("Choose a .ttf or .otf font file"); return; }
+    setFontBusy(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const { error } = await supabase.storage.from(BUCKET).upload(FONT_PATH, file, { upsert: true, contentType: "font/ttf" });
+      if (error) throw error;
+      await useFont(buf);
+      toast.success(`Font saved — numbers will print in ${file.name.replace(/\.(ttf|otf)$/i, "")}`);
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't save the font");
+    } finally {
+      setFontBusy(false);
+    }
+  };
 
   useEffect(() => {
     let off = false;
@@ -101,7 +134,8 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
     const size = spot?.size ?? 11;
     const s: RefSpot = {
       v: SPOT_VERSION,
-      cover: spot?.cover,                                   // the old printed number stays hidden
+      cover: spot?.cover,
+      font: spot?.font,                                   // the old printed number stays hidden
       page: spot?.page ?? 0,
       x: Math.max(0, (e.clientX - r.left) / page.scale),
       y: page.height - (e.clientY - r.top) / page.scale - size * 0.35,   // click = middle of the text
@@ -136,7 +170,7 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
 
       // 3a. PDF: one file, a copy per number
       if (wantPdf) {
-        const blob = await stampNumbers(pdf!, list, spot!, (d) => setProgress(`Making PDF ${d} of ${list.length}…`));
+        const blob = await stampNumbers(pdf!, list, spot!, (d) => setProgress(`Making PDF ${d} of ${list.length}…`), fontFile);
         await saveFile(blob, `${safe(form.title)} ${range}.pdf`);
         toast.success(`${list.length} copies in one PDF: ${list[0]} → ${list[list.length - 1]}`);
         onDone();
@@ -225,11 +259,24 @@ export default function BulkFormDownloadDialog({ form, onClose, onDone }: { form
                         style={{ left: spot.cover.x * page.scale, top: (page.height - spot.cover.y - spot.cover.h) * page.scale, width: spot.cover.w * page.scale, height: spot.cover.h * page.scale }} />
                     )}
                     {spot && page && (
-                      <span className="pointer-events-none absolute whitespace-nowrap font-sans font-semibold text-red-600 leading-none"
-                        style={{ left: spot.x * page.scale, top: (page.height - spot.y) * page.scale - spot.size * page.scale * 0.8, fontSize: spot.size * page.scale }}>
+                      <span className="pointer-events-none absolute whitespace-nowrap text-red-600 leading-none"
+                        style={{ left: spot.x * page.scale, top: (page.height - spot.y) * page.scale - spot.size * page.scale * 0.8, fontSize: spot.size * page.scale,
+                          fontFamily: fontFile ? `${PREVIEW_FONT}, sans-serif` : "Helvetica, Arial, sans-serif" }}>
                         {first}
                       </span>
                     )}
+                  </div>
+                  <input ref={fontRef} type="file" accept=".ttf,.otf,font/ttf,font/otf" className="hidden"
+                    onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) uploadFont(f); }} />
+                  <div className={`rounded-md px-2 py-1.5 text-[11px] ${fontFile ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-amber-500/10 text-amber-700 dark:text-amber-400"}`}>
+                    {fontFile ? (
+                      <>Number font set — same size{spot?.font ? ` as the ${spot.font} number in the form` : ""}, black. </>
+                    ) : (
+                      <>For the exact font{spot?.font ? ` (${spot.font})` : ""}, upload the .ttf once{/aptos/i.test(spot?.font ?? "") ? " — Aptos is free from Microsoft (search “Download Microsoft Aptos Fonts”), use Aptos.ttf" : ""}. Until then a similar standard font is used. </>
+                    )}
+                    <button type="button" className="underline font-medium" disabled={fontBusy || busy} onClick={() => fontRef.current?.click()}>
+                      {fontBusy ? "Uploading…" : fontFile ? "Change font" : "Upload font"}
+                    </button>
                   </div>
                   <button type="button" className="text-[11px] text-primary underline" disabled={uploading || busy} onClick={() => fileRef.current?.click()}>
                     {uploading ? "Uploading…" : "Replace form PDF"}

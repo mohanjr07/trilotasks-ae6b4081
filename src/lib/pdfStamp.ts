@@ -23,13 +23,33 @@ async function pdfjs(): Promise<any> {
   lib.GlobalWorkerOptions.workerSrc = `${PDFJS}/pdf.worker.min.js`;
   return lib;
 }
+async function fontkit(): Promise<any> {
+  await loadScript("https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/dist/fontkit.umd.min.js");
+  return (window as any).fontkit;
+}
 async function pdfLib(): Promise<any> {
   await loadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js");
   return (window as any).PDFLib;
 }
 
 /** cover = an old number already printed in the PDF, blanked out before the new one is written. */
-export type RefSpot = { v?: number; page: number; x: number; y: number; size: number; label: string; cover?: { x: number; y: number; w: number; h: number } };
+export type RefSpot = {
+  v?: number; page: number; x: number; y: number; size: number; label: string;
+  cover?: { x: number; y: number; w: number; h: number };
+  font?: string;          // font of the number already in the PDF, e.g. "Aptos"
+};
+
+/** "AAAAAG+Aptos-Bold" → "Aptos-Bold" */
+async function fontOf(page: any, fontId: string): Promise<string | undefined> {
+  try {
+    await page.getOperatorList();                       // makes pdf.js load the page's fonts
+    const f = page.commonObjs.get(fontId);
+    const name: string | undefined = f?.name || f?.loadedName;
+    return name ? name.replace(/^[A-Z]{6}\+/, "") : undefined;
+  } catch {
+    return undefined;
+  }
+}
 export const SPOT_VERSION = 2;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -48,7 +68,8 @@ export async function findRefSpot(pdf: ArrayBuffer, prefix?: string): Promise<Re
         if (!hit) continue;
         const [a, , , d, x, y] = hit.transform as number[];
         const size = Math.abs(d) || Math.abs(a) || 10;
-        return { v: SPOT_VERSION, page: p - 1, x, y, size, label: hit.str.trim(), cover: { x: x - 1, y: y - size * 0.3, w: hit.width + 2, h: size * 1.25 } };
+        const font = await fontOf(page, hit.fontName);
+        return { v: SPOT_VERSION, page: p - 1, x, y, size, label: hit.str.trim(), font, cover: { x: x - 1, y: y - size * 0.3, w: hit.width + 2, h: size * 1.25 } };
       }
     } catch { /* fall through to labels */ }
   }
@@ -81,11 +102,17 @@ export async function findRefSpot(pdf: ArrayBuffer, prefix?: string): Promise<Re
 }
 
 /** One copy of the whole PDF per number, all in one file. */
-export async function stampNumbers(pdf: ArrayBuffer, refs: string[], spot: RefSpot, onProgress?: (done: number) => void): Promise<Blob> {
+export async function stampNumbers(pdf: ArrayBuffer, refs: string[], spot: RefSpot, onProgress?: (done: number) => void, fontFile?: ArrayBuffer | null): Promise<Blob> {
   const { PDFDocument, StandardFonts, rgb } = await pdfLib();
   const src = await PDFDocument.load(pdf.slice(0));
   const out = await PDFDocument.create();
-  const font = await out.embedFont(StandardFonts.Helvetica);
+  let font: any;
+  if (fontFile) {
+    out.registerFontkit(await fontkit());
+    font = await out.embedFont(fontFile.slice(0), { subset: true });   // same font as the form (e.g. Aptos)
+  } else {
+    font = await out.embedFont(StandardFonts.Helvetica);
+  }
   const idx = src.getPageIndices();
   for (let i = 0; i < refs.length; i++) {
     const pages = await out.copyPages(src, idx);
