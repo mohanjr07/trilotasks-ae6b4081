@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { CheckCircle2, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
+import { BarChart3, CheckCircle2, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
 import { openFileLink } from "@/lib/nativeFiles";
 import { FilePickButtons, PickedFile } from "@/components/FilePick";
 import { supabase } from "@/integrations/supabase/client";
@@ -23,7 +23,7 @@ import { canSeeLeads, inr, type Lead, LEAD_COMPANIES, companyTone } from "@/lib/
 import { toast } from "sonner";
 
 const sb = supabase as any;
-type Tab = "PD" | "PC" | "PROJ";
+type Tab = "DASH" | "ENQ" | "PROJ";
 type Projection = { id: string; month_label: string; month_start: string; customer: string; pg: string | null; po_value: number | null; po_receipt: boolean; remarks: string | null; sort: number | null };
 type Revision = { id: string; lead_id: string; rev_no: number; rev_date: string; quoted_value: number | null; final_quoted_value: number | null; products: string | null; notes: string | null; file_path: string | null; file_name: string | null; created_at: string };
 type Summary = { id: string; section: string; label: string; value: number | null; sort: number | null };
@@ -43,6 +43,26 @@ const errText = (e: any) => {
   return m;
 };
 const fmtDate = (d: string | null) => d ? format(new Date(d + "T00:00:00"), "d MMM yyyy") : "—";
+/** the lead's year = year of its enquiry date (falls back to when it was added) */
+const yearOf = (l: Lead) => Number((l.enquiry_date ?? l.created_at ?? "").slice(0, 4)) || new Date().getFullYear();
+const leadValue = (l: Lead) => Number(l.final_quoted_value ?? l.quoted_value ?? 0);
+/** dashboard buckets — every lead is in exactly one */
+type Bucket = "WON" | "PO_PENDING" | "IN_PROGRESS" | "ON_HOLD" | "LOST";
+const bucketOf = (l: Lead): Bucket => {
+  const st = (l.status ?? "").trim().toUpperCase();
+  if (st === "LOST") return "LOST";
+  if (l.converted || st === "COMPLETED" || !!l.po_number || l.po_value != null) return "WON";
+  if (/waiting\s*for\s*po|po\s*pending/i.test(l.remarks ?? "")) return "PO_PENDING";
+  if (st === "ON HOLD") return "ON_HOLD";
+  return "IN_PROGRESS";
+};
+const BUCKETS: { k: Bucket; label: string; tone: string }[] = [
+  { k: "WON", label: "Won", tone: "text-success" },
+  { k: "PO_PENDING", label: "PO pending", tone: "text-warning" },
+  { k: "IN_PROGRESS", label: "In progress", tone: "text-primary" },
+  { k: "ON_HOLD", label: "On hold", tone: "text-ink-secondary" },
+  { k: "LOST", label: "Lost", tone: "text-destructive" },
+];
 
 function useLeadsData(enabled: boolean) {
   return useQuery({
@@ -69,10 +89,19 @@ export default function LeadsPage() {
   const { profile } = useAuth();
   const allowed = canSeeLeads(profile as any);
   const { data, isLoading } = useLeadsData(allowed);
-  const [tab, setTab] = useState<Tab>("PD");
+  const [tab, setTab] = useState<Tab>("ENQ");
+  const [year, setYear] = useState<number | "ALL" | null>(null);   // null = the latest year that has leads
+  const allLeads = data?.leads ?? [];
+  const years = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const l of allLeads) m.set(yearOf(l), (m.get(yearOf(l)) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[0] - a[0]);
+  }, [allLeads]);
+  const thisYear = new Date().getFullYear();
+  const yr = year ?? (years.some(([y]) => y === thisYear) ? thisYear : years[0]?.[0] ?? thisYear);
+  const leads = yr === "ALL" ? allLeads : allLeads.filter((l) => yearOf(l) === yr);
+  const [showOld, setShowOld] = useState(false);
   if (profile && !allowed) return <Navigate to="/" replace />;
-
-  const leads = data?.leads ?? [];
   return (
     <AnimatedPage>
       <div className="mb-5">
@@ -80,31 +109,55 @@ export default function LeadsPage() {
         <p className="text-sm text-ink-muted">Enquiry database and monthly projections. Click <b>Convert</b> on a lead to ask Anu to create its project.</p>
       </div>
       <div className="mb-4 flex gap-1 overflow-x-auto rounded-lg bg-muted p-1 text-sm">
-        {([["PD", `PD enquiries (${leads.filter((l) => l.sheet === "PD").length})`], ["PC", `PC enquiries (${leads.filter((l) => l.sheet === "PC").length})`], ["PROJ", "Projections"]] as [Tab, string][]).map(([k, t]) => (
+        {([["DASH", "Dashboard"], ["ENQ", `Enquiries (${leads.length})`], ["PROJ", "Projections"]] as [Tab, string][]).map(([k, t]) => (
           <button key={k} type="button" onClick={() => setTab(k)}
             className={`flex-1 whitespace-nowrap rounded-md px-3 py-1.5 font-medium ${tab === k ? "bg-card text-ink-primary shadow-sm" : "text-ink-muted hover:text-ink-primary"}`}>{t}</button>
         ))}
       </div>
+      {tab !== "PROJ" && years.length > 0 && (() => {
+        // the newest year(s) up front, older years behind a button
+        const recent = years.filter(([y]) => y >= thisYear - 1);
+        const older = years.filter(([y]) => y < thisYear - 1);
+        const chip = (k: number | "ALL", label: string) => (
+          <button key={String(k)} type="button" onClick={() => setYear(k)}
+            className={`rounded-full border px-3 py-1 text-xs font-semibold ${yr === k ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-ink-secondary hover:bg-muted"}`}>{label}</button>
+        );
+        const olderSelected = typeof yr === "number" && older.some(([y]) => y === yr);
+        return (
+          <div className="mb-4 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-xs font-medium text-ink-muted">Year</span>
+            {recent.map(([y, n]) => chip(y, `${y} · ${n}`))}
+            {older.length > 0 && (showOld || olderSelected
+              ? older.map(([y, n]) => chip(y, `${y} · ${n}`))
+              : <button type="button" onClick={() => setShowOld(true)} className="rounded-full border border-dashed border-border px-3 py-1 text-xs font-medium text-ink-secondary hover:bg-muted">Older years ({older.reduce((t, [, n]) => t + n, 0)}) →</button>)}
+            {chip("ALL", `All years · ${allLeads.length}`)}
+          </div>
+        );
+      })()}
       {isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-ink-muted" /></div>
       ) : data?.error ? (
         <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{data.error}</p>
       ) : tab === "PROJ" ? (
         <Projections rows={data?.projections ?? []} summary={data?.summary ?? []} />
+      ) : tab === "DASH" ? (
+        <LeadsDashboard leads={leads} yearLabel={yr === "ALL" ? "All years" : String(yr)} byYear={yr === "ALL"} />
       ) : (
-        <Enquiries key={tab} sheet={tab} leads={leads.filter((l) => l.sheet === tab)} summary={(data?.summary ?? []).filter((s) => s.section === tab)} projects={data?.projects ?? []} latestRev={data?.latestRev ?? {}} />
+        <Enquiries leads={leads} summary={data?.summary ?? []} projects={data?.projects ?? []} latestRev={data?.latestRev ?? {}} />
       )}
     </AnimatedPage>
   );
 }
 
 // ── PD / PC enquiries ───────────────────────────────────────────────────────
-function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD" | "PC"; leads: Lead[]; summary: Summary[]; projects: any[]; latestRev: Record<string, number> }) {
+function Enquiries({ leads: allLeads, summary, projects, latestRev }: { leads: Lead[]; summary: Summary[]; projects: any[]; latestRev: Record<string, number> }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string>("ALL");
   const [company, setCompany] = useState<string>("ALL");   // ALL | Trilo | Magic Aisles | NONE
+  const [kind, setKind] = useState<"ALL" | "PD" | "PC">("ALL");   // PD / PC enquiries are one list now
+  const leads = kind === "ALL" ? allLeads : allLeads.filter((l) => l.sheet === kind);
   const [edit, setEdit] = useState<Lead | "new" | null>(null);
   const [convert, setConvert] = useState<Lead | null>(null);
   const [revs, setRevs] = useState<Lead | null>(null);
@@ -121,10 +174,12 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
       <History className="h-2.5 w-2.5" /> {latestRev[l.id] != null ? `Rev ${latestRev[l.id]}` : "Rev"}
     </button>
   );
-  const isPD = sheet === "PD";
-  const CompanyChip = ({ l }: { l: Lead }) => l.company ? (
-    <span className={`ml-1.5 inline-block rounded-full border px-1.5 py-0 align-middle text-[10px] font-semibold uppercase ${companyTone(l.company)}`}>{l.company}</span>
-  ) : null;
+  const CompanyChip = ({ l }: { l: Lead }) => (
+    <>
+      <span className="ml-1.5 inline-block rounded border border-border bg-muted px-1 py-0 align-middle text-[10px] font-semibold text-ink-secondary" title={l.sheet === "PD" ? "PD enquiry" : "PC enquiry"}>{l.sheet}</span>
+      {l.company && <span className={`ml-1 inline-block rounded-full border px-1.5 py-0 align-middle text-[10px] font-semibold uppercase ${companyTone(l.company)}`}>{l.company}</span>}
+    </>
+  );
   const companyCounts = useMemo(() => {
     const m: Record<string, number> = { ALL: leads.length, NONE: 0 };
     for (const c of LEAD_COMPANIES) m[c] = 0;
@@ -189,6 +244,17 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
 
   return (
     <div className="space-y-4">
+      {/* PD / PC */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-medium text-ink-muted">Type</span>
+        {(["ALL", "PD", "PC"] as const).map((k) => (
+          <button key={k} type="button" onClick={() => setKind(k)}
+            className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${kind === k ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-ink-secondary hover:bg-muted"}`}>
+            {k === "ALL" ? "PD + PC" : k} · {k === "ALL" ? allLeads.length : allLeads.filter((l) => l.sheet === k).length}
+          </button>
+        ))}
+      </div>
+
       {/* company */}
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="mr-1 text-xs font-medium text-ink-muted">Company</span>
@@ -242,7 +308,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
             </div>
             <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
               <dt className="text-ink-muted">Quoted</dt><dd className="text-right font-medium">{inr(l.quoted_value)}</dd>
-              {isPD && <><dt className="text-ink-muted">Final quoted</dt><dd className="text-right font-medium">{inr(l.final_quoted_value)}</dd></>}
+              {l.final_quoted_value != null && <><dt className="text-ink-muted">Final quoted</dt><dd className="text-right font-medium">{inr(l.final_quoted_value)}</dd></>}
               {l.expected_order_date && <><dt className="text-ink-muted">Expected order</dt><dd className="text-right">{fmtDate(l.expected_order_date)}</dd></>}
               {l.po_number && <><dt className="text-ink-muted">PO</dt><dd className="truncate text-right">{l.po_number}{l.po_value != null ? ` · ${inr(l.po_value)}` : ""}</dd></>}
               {l.reference && <><dt className="text-ink-muted">Ref</dt><dd className="truncate text-right">{l.reference}</dd></>}
@@ -286,7 +352,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
                 <td className="px-2 py-2 text-ink-muted">{l.sl_no ?? ""}</td>
                 <td className="px-2 py-2">
                   <p className="break-words font-medium text-ink-primary">{l.name}<CompanyChip l={l} /><RevChip l={l} /></p>
-                  <p className="break-words text-xs text-ink-muted">{[isPD && l.sso ? `SSO: ${l.sso}` : null, l.location].filter(Boolean).join(" · ")}</p>
+                  <p className="break-words text-xs text-ink-muted">{[l.sso ? `SSO: ${l.sso}` : null, l.location].filter(Boolean).join(" · ")}</p>
                   {l.reference && <p className="break-all text-[11px] text-ink-muted">{l.reference}</p>}
                 </td>
                 <td className="whitespace-pre-line break-words px-2 py-2">{l.products ?? ""}</td>
@@ -295,13 +361,13 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
                   {l.remarks && <p className="mt-1 break-words text-xs text-ink-muted">{l.remarks}</p>}
                 </td>
                 <td className="px-2 py-2 text-right">
-                  {isPD && l.final_quoted_value != null ? (
+                  {l.final_quoted_value != null ? (
                     <>
                       <p className="font-medium text-ink-primary">{inr(l.final_quoted_value)}</p>
                       <p className="text-[11px] text-ink-muted">Quoted {inr(l.quoted_value)}</p>
                     </>
                   ) : <p className="font-medium text-ink-primary">{inr(l.quoted_value)}</p>}
-                  {isPD && l.coverage_pct != null && <p className="text-[11px] text-ink-muted">{l.coverage_pct}% cov</p>}
+                  {l.coverage_pct != null && <p className="text-[11px] text-ink-muted">{l.coverage_pct}% cov</p>}
                 </td>
                 <td className="px-2 py-2 text-xs">
                   {l.expected_order_date && <p className="text-ink-primary">{fmtDate(l.expected_order_date)}</p>}
@@ -321,13 +387,16 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
       </div>
       {shown.length === 0 && <p className="py-8 text-center text-sm text-ink-muted">No leads here.</p>}
 
-      <SummaryLines section={sheet} rows={summary} autoTotal />
+      <div className="grid gap-3 lg:grid-cols-2">
+        <SummaryLines section="PD" title="PD summary" rows={summary.filter((x) => x.section === "PD")} autoTotal />
+        <SummaryLines section="PC" title="PC summary" rows={summary.filter((x) => x.section === "PC")} autoTotal />
+      </div>
 
-      {edit && <LeadDialog sheet={sheet} lead={edit === "new" ? null : edit} onClose={() => setEdit(null)} />}
+      {edit && <LeadDialog sheet={edit === "new" ? (kind === "PC" ? "PC" : "PD") : edit.sheet} lead={edit === "new" ? null : edit} onClose={() => setEdit(null)} />}
       {convert && <ConvertDialog lead={convert} onClose={() => setConvert(null)} />}
       {revs && <RevisionsDialog lead={revs} onClose={() => setRevs(null)} />}
       {view && (
-        <LeadViewDialog lead={leads.find((x) => x.id === view.id) ?? view} isPD={isPD} project={projectOf(view)} onClose={() => setView(null)}
+        <LeadViewDialog lead={leads.find((x) => x.id === view.id) ?? view} isPD project={projectOf(view)} onClose={() => setView(null)}
           onEdit={() => { const l = view; setView(null); setEdit(l); }}
           onRevisions={() => { const l = view; setView(null); setRevs(l); }}
           onConvert={() => { const l = view; setView(null); setConvert(l); }} />
@@ -366,9 +435,10 @@ function LeadViewDialog({ lead: l, isPD, project, onClose, onEdit, onRevisions, 
             {l.name}
             {l.company && <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${companyTone(l.company)}`}>{l.company === "Magic Aisles" ? "MAGIC AISLES" : "TRILO"}</span>}
           </DialogTitle>
-          <DialogDescription>{[l.sheet, l.sl_no != null ? `#${l.sl_no}` : null, l.location].filter(Boolean).join(" · ")}</DialogDescription>
+          <DialogDescription>{[`${l.sheet} enquiry`, l.sl_no != null ? `#${l.sl_no}` : null, l.location].filter(Boolean).join(" · ")}</DialogDescription>
         </DialogHeader>
         <dl>
+          {has(l.enquiry_date) && <Row label="Enquiry date">{fmtDate(l.enquiry_date ?? null)}</Row>}
           {has(l.status) && <Row label="Status"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusTone(l.status)}`}>{l.status}</span></Row>}
           {has(l.remarks) && <Row label="Remarks">{l.remarks}</Row>}
           {has(l.products) && <Row label="Products">{l.products}</Row>}
@@ -431,10 +501,12 @@ function ConvertDialog({ lead, onClose }: { lead: Lead; onClose: () => void }) {
   );
 }
 
-function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead | null; onClose: () => void }) {
+function LeadDialog({ sheet: sheet0, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<Record<string, string>>(() => {
     const o: Record<string, string> = {};
+    o.sheet = lead?.sheet ?? sheet0;
+    o.enquiry_date = lead?.enquiry_date ?? (lead ? "" : format(new Date(), "yyyy-MM-dd"));
     for (const k of ["company", "sl_no", "sso", "name", "location", "reference", "products", "status", "remarks", "quoted_value", "final_quoted_value", "coverage_pct", "expected_order_date", "po_number", "po_value"])
       o[k] = lead && (lead as any)[k] != null ? String((lead as any)[k]) : "";
     return o;
@@ -449,7 +521,7 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
     if (!f.company) return toast.error("Choose the company — Trilo or Magic Aisles");
     setSaving(true);
     const row: any = {
-      sheet, company: f.company || null, sl_no: num(f.sl_no), sso: t(f.sso), name: f.name.trim(), location: t(f.location), reference: t(f.reference), products: t(f.products),
+      sheet: f.sheet === "PC" ? "PC" : "PD", enquiry_date: t(f.enquiry_date), company: f.company || null, sl_no: num(f.sl_no), sso: t(f.sso), name: f.name.trim(), location: t(f.location), reference: t(f.reference), products: t(f.products),
       status: t(f.status)?.toUpperCase() ?? null, remarks: t(f.remarks), quoted_value: num(f.quoted_value), final_quoted_value: num(f.final_quoted_value),
       coverage_pct: num(f.coverage_pct), expected_order_date: t(f.expected_order_date), po_number: t(f.po_number), po_value: num(f.po_value),
       updated_at: new Date().toISOString(),
@@ -476,7 +548,7 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg max-h-[92dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{lead ? "Edit lead" : `New ${sheet} lead`}</DialogTitle>
+          <DialogTitle>{lead ? "Edit lead" : "New lead"}</DialogTitle>
           <DialogDescription>Enquiry details as in the sheet.</DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">
@@ -488,6 +560,15 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
               ))}
             </div>
           </div>
+          <div className="text-xs font-medium text-ink-secondary">Type
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              {(["PD", "PC"] as const).map((k) => (
+                <button key={k} type="button" onClick={() => setF({ ...f, sheet: k })}
+                  className={`h-9 rounded-md border text-sm font-semibold ${f.sheet === k ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-muted"}`}>{k}</button>
+              ))}
+            </div>
+          </div>
+          {F({ k: "enquiry_date", label: "Enquiry date (sets the year)", type: "date" })}
           <div className="col-span-2">{F({ k: "name", label: "Customer *", ph: "e.g. Yusen" })}</div>
           {F({ k: "location", label: "Location", ph: "e.g. BLR" })}
           {F({ k: "sso", label: "SSO", ph: "e.g. Jai" })}
@@ -520,7 +601,7 @@ function LeadDialog({ sheet, lead, onClose }: { sheet: "PD" | "PC"; lead: Lead |
 // ── summary lines (Order bank, SUM, FWRD …) ─────────────────────────────────
 const isTotalLabel = (l: string) => /^\s*(grand\s+)?total\s*$/i.test(l);
 
-function SummaryLines({ section, rows: allRows, autoTotal = false }: { section: string; rows: Summary[]; autoTotal?: boolean }) {
+function SummaryLines({ section, title = "Summary", rows: allRows, autoTotal = false }: { section: string; title?: string; rows: Summary[]; autoTotal?: boolean }) {
   const qc = useQueryClient();
   // with autoTotal the "Total" line is worked out from the other lines (never typed)
   const rows = autoTotal ? allRows.filter((r) => !isTotalLabel(r.label)) : allRows;
@@ -556,7 +637,7 @@ function SummaryLines({ section, rows: allRows, autoTotal = false }: { section: 
   return (
     <div className="rounded-xl border border-border bg-card p-3">
       <div className="mb-2 flex items-center justify-between">
-        <p className="text-sm font-semibold text-ink-primary">Summary</p>
+        <p className="text-sm font-semibold text-ink-primary">{title}</p>
         {!adding && <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-1 text-xs font-medium text-primary"><Plus className="h-3.5 w-3.5" /> Add line</button>}
       </div>
       {rows.length === 0 && !adding && <p className="text-xs text-ink-muted">No summary lines.</p>}
@@ -588,6 +669,187 @@ function SummaryLines({ section, rows: allRows, autoTotal = false }: { section: 
           <Button size="sm" variant="ghost" className="h-8" onClick={() => setAdding(false)}>Cancel</Button>
         </div>
       )}
+    </div>
+  );
+}
+
+// ── dashboard ───────────────────────────────────────────────────────────────
+function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; yearLabel: string; byYear: boolean }) {
+  const [company, setCompany] = useState<string>("ALL");
+  const [kind, setKind] = useState<"ALL" | "PD" | "PC">("ALL");
+  const leads = all.filter((l) => (company === "ALL" || (company === "NONE" ? !l.company : l.company === company)) && (kind === "ALL" || l.sheet === kind));
+  const sum = (xs: Lead[], f: (l: Lead) => number = leadValue) => xs.reduce((t, l) => t + f(l), 0);
+  const by = useMemo(() => {
+    const m: Record<Bucket, Lead[]> = { WON: [], PO_PENDING: [], IN_PROGRESS: [], ON_HOLD: [], LOST: [] };
+    for (const l of leads) m[bucketOf(l)].push(l);
+    return m;
+  }, [leads]);
+  const won = by.WON, lost = by.LOST;
+  const winRate = won.length + lost.length ? Math.round((won.length / (won.length + lost.length)) * 100) : null;
+  const wonValue = sum(won, (l) => Number(l.po_value ?? leadValue(l)));
+  const open = [...by.PO_PENDING, ...by.IN_PROGRESS, ...by.ON_HOLD];
+
+  // enquiries per month (one year) or per year (all years)
+  const periods = useMemo(() => {
+    const m = new Map<string, { n: number; v: number }>();
+    if (!byYear) for (let i = 0; i < 12; i++) m.set(String(i), { n: 0, v: 0 });
+    for (const l of leads) {
+      const d = l.enquiry_date ?? l.created_at ?? "";
+      const k = byYear ? d.slice(0, 4) : String(Number(d.slice(5, 7)) - 1);
+      const e = m.get(k) ?? { n: 0, v: 0 };
+      e.n++; e.v += leadValue(l); m.set(k, e);
+    }
+    const rows = [...m.entries()].map(([k, e]) => ({ label: byYear ? k : format(new Date(2026, Number(k), 1), "MMM"), ...e, k }));
+    return byYear ? rows.sort((a, b) => a.k.localeCompare(b.k)) : rows;
+  }, [leads, byYear]);
+  const maxN = Math.max(1, ...periods.map((p) => p.n));
+
+  // by salesperson
+  const sso = useMemo(() => {
+    const m = new Map<string, Lead[]>();
+    for (const l of leads) { const k = (l.sso ?? "").trim() || "—"; m.set(k, [...(m.get(k) ?? []), l]); }
+    return [...m.entries()].map(([name, xs]) => ({
+      name, n: xs.length, value: sum(xs),
+      won: xs.filter((l) => bucketOf(l) === "WON").length,
+      pending: xs.filter((l) => bucketOf(l) === "PO_PENDING").length,
+      lost: xs.filter((l) => bucketOf(l) === "LOST").length,
+    })).sort((a, b) => b.value - a.value);
+  }, [leads]);
+
+  const today = format(new Date(), "yyyy-MM-dd");
+  const expected = open.filter((l) => l.expected_order_date).sort((a, b) => (a.expected_order_date! < b.expected_order_date! ? -1 : 1)).slice(0, 8);
+  const biggest = [...open].sort((a, b) => leadValue(b) - leadValue(a)).slice(0, 6);
+  const maxBucket = Math.max(1, ...BUCKETS.map((b) => sum(by[b.k])));
+
+  const Tile = ({ label, n, value, tone, sub }: { label: string; n: number | string; value?: number; tone?: string; sub?: string }) => (
+    <div className="rounded-xl border border-border bg-card p-3">
+      <p className="text-xs font-medium text-ink-muted">{label}</p>
+      <p className={`mt-0.5 font-heading text-2xl font-bold tabular-nums ${tone ?? "text-ink-primary"}`}>{n}</p>
+      {value != null && <p className="text-xs tabular-nums text-ink-secondary">{inr(value)}</p>}
+      {sub && <p className="text-[11px] text-ink-muted">{sub}</p>}
+    </div>
+  );
+  const Chips = ({ items, value, onPick }: { items: [string, string][]; value: string; onPick: (k: any) => void }) => (
+    <>{items.map(([k, l]) => (
+      <button key={k} type="button" onClick={() => onPick(k)}
+        className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${value === k ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-ink-secondary hover:bg-muted"}`}>{l}</button>
+    ))}</>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-medium text-ink-muted">Company</span>
+        <Chips items={[["ALL", "All"], ...LEAD_COMPANIES.map((c) => [c, c] as [string, string])]} value={company} onPick={setCompany} />
+        <span className="ml-3 mr-1 text-xs font-medium text-ink-muted">Type</span>
+        <Chips items={[["ALL", "PD + PC"], ["PD", "PD"], ["PC", "PC"]]} value={kind} onPick={setKind} />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
+        <Tile label={`Enquiries · ${yearLabel}`} n={leads.length} value={sum(leads)} sub="quoted value" />
+        <Tile label="Won" n={won.length} value={wonValue} tone="text-success" sub="PO / order value" />
+        <Tile label="PO pending" n={by.PO_PENDING.length} value={sum(by.PO_PENDING)} tone="text-warning" />
+        <Tile label="In progress" n={by.IN_PROGRESS.length} value={sum(by.IN_PROGRESS)} tone="text-primary" />
+        <Tile label="On hold" n={by.ON_HOLD.length} value={sum(by.ON_HOLD)} />
+        <Tile label="Lost" n={lost.length} value={sum(lost)} tone="text-destructive" />
+        <Tile label="Win rate" n={winRate == null ? "—" : `${winRate}%`} sub="won ÷ (won + lost)" />
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        {/* pipeline value by stage */}
+        <div className="rounded-xl border border-border bg-card p-3">
+          <p className="mb-2 text-sm font-semibold text-ink-primary">Value by stage</p>
+          <div className="space-y-2">
+            {BUCKETS.map((b) => {
+              const v = sum(by[b.k]);
+              return (
+                <div key={b.k} className="grid grid-cols-[90px_1fr_110px] items-center gap-2 text-xs" title={`${b.label}: ${by[b.k].length} leads · ${inr(v)}`}>
+                  <span className="text-ink-secondary">{b.label} · {by[b.k].length}</span>
+                  <div className="h-3 rounded-r bg-muted/60"><div className="h-3 rounded-r bg-primary" style={{ width: `${(v / maxBucket) * 100}%` }} /></div>
+                  <span className="text-right tabular-nums text-ink-primary">{inr(v)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* enquiries over time */}
+        <div className="rounded-xl border border-border bg-card p-3">
+          <p className="mb-2 text-sm font-semibold text-ink-primary">Enquiries per {byYear ? "year" : "month"} · {yearLabel}</p>
+          <div className="flex h-36 items-end gap-1">
+            {periods.map((p) => (
+              <div key={p.k} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`${p.label}: ${p.n} enquiries · ${inr(p.v)}`}>
+                {p.n > 0 && <span className="text-[10px] tabular-nums text-ink-secondary">{p.n}</span>}
+                <div className="w-full max-w-8 rounded-t bg-primary" style={{ height: `${(p.n / maxN) * 100}%`, minHeight: p.n ? 2 : 0 }} />
+                <span className="text-[10px] text-ink-muted">{p.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        {/* salespeople */}
+        <div className="rounded-xl border border-border bg-card p-3">
+          <p className="mb-2 text-sm font-semibold text-ink-primary">By salesperson (SSO)</p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="text-left text-ink-muted"><tr>
+                <th className="py-1 pr-2">SSO</th><th className="py-1 px-1 text-right">Leads</th><th className="py-1 px-1 text-right">Won</th>
+                <th className="py-1 px-1 text-right">PO pend.</th><th className="py-1 px-1 text-right">Lost</th><th className="py-1 pl-2 text-right">Quoted</th>
+              </tr></thead>
+              <tbody className="divide-y divide-border">
+                {sso.map((r) => (
+                  <tr key={r.name}>
+                    <td className="py-1.5 pr-2 font-medium text-ink-primary">{r.name}</td>
+                    <td className="py-1.5 px-1 text-right tabular-nums">{r.n}</td>
+                    <td className="py-1.5 px-1 text-right tabular-nums text-success">{r.won}</td>
+                    <td className="py-1.5 px-1 text-right tabular-nums text-warning">{r.pending}</td>
+                    <td className="py-1.5 px-1 text-right tabular-nums text-destructive">{r.lost}</td>
+                    <td className="py-1.5 pl-2 text-right tabular-nums">{inr(r.value)}</td>
+                  </tr>
+                ))}
+                {sso.length === 0 && <tr><td colSpan={6} className="py-3 text-center text-ink-muted">No leads</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* expected orders */}
+        <div className="rounded-xl border border-border bg-card p-3">
+          <p className="mb-2 text-sm font-semibold text-ink-primary">Expected orders (open leads)</p>
+          {expected.length === 0 ? <p className="text-xs text-ink-muted">No open lead has an expected order date.</p> : (
+            <ul className="divide-y divide-border text-xs">
+              {expected.map((l) => (
+                <li key={l.id} className="flex items-center gap-2 py-1.5">
+                  <span className={`w-20 shrink-0 tabular-nums ${l.expected_order_date! < today ? "font-semibold text-destructive" : "text-ink-secondary"}`} title={l.expected_order_date! < today ? "Date has passed" : undefined}>{fmtDate(l.expected_order_date)}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium text-ink-primary">{l.name}</span>
+                  <span className="shrink-0 text-ink-muted">{BUCKETS.find((b) => b.k === bucketOf(l))?.label}</span>
+                  <span className="w-24 shrink-0 text-right tabular-nums">{inr(leadValue(l))}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      {/* biggest open */}
+      <div className="rounded-xl border border-border bg-card p-3">
+        <p className="mb-2 text-sm font-semibold text-ink-primary">Biggest open leads</p>
+        {biggest.length === 0 ? <p className="text-xs text-ink-muted">No open leads.</p> : (
+          <ul className="divide-y divide-border text-xs">
+            {biggest.map((l) => (
+              <li key={l.id} className="flex items-center gap-2 py-1.5">
+                <span className="min-w-0 flex-1 truncate"><b className="text-ink-primary">{l.name}</b> <span className="text-ink-muted">· {l.products?.split("\n")[0] ?? ""}</span></span>
+                <span className="shrink-0 text-ink-muted">{l.sso ?? ""}</span>
+                <span className={`shrink-0 ${BUCKETS.find((b) => b.k === bucketOf(l))?.tone}`}>{BUCKETS.find((b) => b.k === bucketOf(l))?.label}</span>
+                <span className="w-28 shrink-0 text-right font-medium tabular-nums">{inr(leadValue(l))}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <p className="text-[11px] text-ink-muted">Won = converted, completed or has a PO · PO pending = remarks say “waiting for PO” · values use the final quoted value when there is one.</p>
     </div>
   );
 }

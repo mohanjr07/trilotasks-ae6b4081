@@ -14,6 +14,7 @@ export type Lead = {
   converted: boolean; converted_at: string | null; converted_by: string | null; sort: number | null;
   company?: LeadCompany | null;
   created_by?: string | null; created_at?: string; updated_by?: string | null; updated_at?: string;
+  enquiry_date?: string | null;   // decides the lead's year (TRILO_leads_years.sql)
 };
 
 /** Which company the enquiry is for. */
