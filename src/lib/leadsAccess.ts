@@ -13,6 +13,7 @@ export type Lead = {
   expected_order_date: string | null; po_number: string | null; po_value: number | null;
   converted: boolean; converted_at: string | null; converted_by: string | null; sort: number | null;
   company?: LeadCompany | null;
+  created_by?: string | null; created_at?: string; updated_by?: string | null; updated_at?: string;
 };
 
 /** Which company the enquiry is for. */

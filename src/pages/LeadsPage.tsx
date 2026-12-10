@@ -346,6 +346,18 @@ function LeadViewDialog({ lead: l, isPD, project, onClose, onEdit, onRevisions, 
     </div>
   );
   const has = (v: unknown) => v != null && v !== "";
+  // who added / last edited it (TRILO_leads_last_edited.sql)
+  const ids = [l.updated_by, l.created_by].filter(Boolean) as string[];
+  const { data: people } = useQuery({
+    queryKey: ["lead-people", ...ids],
+    enabled: ids.length > 0,
+    queryFn: async () => {
+      const { data } = await sb.from("profiles").select("id, full_name").in("id", ids);
+      return Object.fromEntries(((data ?? []) as Array<{ id: string; full_name: string | null }>).map((p) => [p.id, p.full_name ?? "Someone"]));
+    },
+  });
+  const when = (d?: string) => (d ? format(new Date(d), "d MMM yyyy, h:mm a") : "");
+  const edited = l.updated_at && l.created_at && Math.abs(new Date(l.updated_at).getTime() - new Date(l.created_at).getTime()) > 60_000;
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg max-h-[92dvh] overflow-y-auto">
@@ -370,6 +382,14 @@ function LeadViewDialog({ lead: l, isPD, project, onClose, onEdit, onRevisions, 
           {has(l.po_value) && <Row label="PO value">{inr(l.po_value)}</Row>}
           <Row label="Converted">{l.converted ? `Yes${l.converted_at ? ` · ${format(new Date(l.converted_at), "d MMM yyyy")}` : ""}${project ? ` · Project: ${project.name ?? ""}` : ""}` : "No"}</Row>
         </dl>
+        <div className="rounded-lg bg-muted/50 px-3 py-2 text-xs text-ink-secondary">
+          {l.updated_by || edited ? (
+            <p><span className="text-ink-muted">Last edited by</span> <b className="text-ink-primary">{(l.updated_by && people?.[l.updated_by]) || "—"}</b>{l.updated_at ? <span className="text-ink-muted"> · {when(l.updated_at)}</span> : null}</p>
+          ) : (
+            <p className="text-ink-muted">Not edited yet</p>
+          )}
+          {l.created_by && people?.[l.created_by] && <p className="mt-0.5 text-ink-muted">Added by {people[l.created_by]}{l.created_at ? ` · ${when(l.created_at)}` : ""}</p>}
+        </div>
         <div className="flex flex-wrap justify-end gap-2 pt-2">
           <Button variant="outline" className="gap-1.5" onClick={onRevisions}><History className="h-4 w-4" /> Revisions</Button>
           {!l.converted && <Button variant="outline" className="gap-1.5" onClick={onConvert}><CheckCircle2 className="h-4 w-4" /> Convert</Button>}
