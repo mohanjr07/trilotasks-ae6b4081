@@ -60,9 +60,12 @@ function fmtTime(t: string | null | undefined) {
   const ampm = h >= 12 ? "PM" : "AM";
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${ampm}`;
 }
-/** Office timing: 9:00 AM – 6:00 PM (grace till 9:30), and 8:30 AM – 5:30 PM (grace till 9:00) from 7 Dec 2026. */
+/** Office timing — Trilo: 9:00 AM – 6:00 PM (grace till 9:30), and 8:30 AM – 5:30 PM (grace till 9:00) from 7 Dec 2026.
+ *  MAPL (Magic Aisles): always 9:00 AM – 6:00 PM (grace till 9:30). */
 const NEW_SHIFT_FROM = "2026-12-07";
-const shiftFor = (date: string) => (date >= NEW_SHIFT_FROM ? { start: 8 * 60 + 30, end: 17 * 60 + 30 } : { start: 9 * 60, end: 18 * 60 });
+const isMapl = (company?: string | null) => /^(mapl|magic)/i.test((company ?? "").trim());
+const shiftFor = (date: string, company?: string | null) =>
+  !isMapl(company) && date >= NEW_SHIFT_FROM ? { start: 8 * 60 + 30, end: 17 * 60 + 30 } : { start: 9 * 60, end: 18 * 60 };
 const toMin = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
 /** Only one punch that day and it is in the afternoon/evening → it is a punch-OUT (morning punch missing). */
 const LONE_OUT_FROM_MIN = 14 * 60;
@@ -73,20 +76,30 @@ function fixLonePunch<T extends { punch_in: string | null; punch_out: string | n
 }
 const minToTime = (t: number) => fmtTime(`${Math.floor(t / 60) % 24}:${String(t % 60).padStart(2, "0")}`);
 const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim() : `${m}m`);
-type DayRow = { employee_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null };
+type DayRow = { employee_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null; company?: string | null };
 /** Minutes late (punch-in after office start) / left early (punch-out before office end). */
 /** 30 minutes' grace: late only when punching in after office start + 30 min (then counted from office start). */
 const LATE_GRACE_MIN = 30;
+/** Trilo late policy: up to 30 min after the grace (till 9:30 AM) is NOT late if the person still worked 9 hours;
+ *  after that (after 9:30 AM) the day is a ½-day leave. From 8 Dec 2026. MAPL: plain late, no policy. */
+const LATE_HALF_DAY_AFTER = 30;
+const LATE_POLICY_FROM = "2026-12-08";
+const latePolicy = (r: DayRow) => !isMapl(r.company) && r.work_date >= LATE_POLICY_FROM;
+const WORK_DAY_MIN = 9 * 60;
 const lateBy = (r: DayRow) => {
   if (r.source === "register" || !r.punch_in) return 0;
-  return Math.max(0, toMin(r.punch_in) - (shiftFor(r.work_date).start + LATE_GRACE_MIN));   // counted from the end of the grace
+  const late = toMin(r.punch_in) - (shiftFor(r.work_date, r.company).start + LATE_GRACE_MIN);   // counted from the end of the grace
+  if (late <= 0) return 0;
+  if (latePolicy(r) && late <= LATE_HALF_DAY_AFTER && r.punch_out && toMin(r.punch_out) - toMin(r.punch_in) >= WORK_DAY_MIN) return 0;   // made up 9 hours
+  return late;
 };
-const earlyBy = (r: DayRow) => (r.source === "register" || !r.punch_out ? 0 : Math.max(0, shiftFor(r.work_date).end - toMin(r.punch_out)));
+const lateLabel = (r: DayRow) => (latePolicy(r) && lateBy(r) > LATE_HALF_DAY_AFTER ? "Late · ½ day" : "Late");
+const earlyBy = (r: DayRow) => (r.source === "register" || !r.punch_out ? 0 : Math.max(0, shiftFor(r.work_date, r.company).end - toMin(r.punch_out)));
 /** Overtime is tracked only for machine IDs H01 – H11. */
 const hasOvertime = (id?: string | null) => /^H\s*0?([1-9]|1[01])$/i.test((id ?? "").trim());
 /** Overtime starts after 9 hours from punch-in AND after office end (whichever is later). */
 const OT_AFTER = 9;
-const otStartMin = (r: DayRow) => (r.punch_in ? Math.max(toMin(r.punch_in) + OT_AFTER * 60, shiftFor(r.work_date).end) : null);
+const otStartMin = (r: DayRow) => (r.punch_in ? Math.max(toMin(r.punch_in) + OT_AFTER * 60, shiftFor(r.work_date, r.company).end) : null);
 const otOf = (r: DayRow) => {
   if (!hasOvertime(r.employee_id) || !r.punch_in || !r.punch_out) return 0;
   const m = toMin(r.punch_out) - otStartMin(r)!;
@@ -601,7 +614,7 @@ export default function AttendancePage() {
                     <p className="mt-2"><RegisterBadge status={r.status} /></p>
                   ) : (
                   <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span>{r.punch_in ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span> : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></div>
+                    <div className="rounded-lg bg-success/10 px-2.5 py-1.5"><span className="text-ink-muted">In </span>{r.punch_in ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_in)}</span> : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label={lateLabel(r)} /></div>
                     <div className="rounded-lg bg-muted px-2.5 py-1.5"><span className="text-ink-muted">Out </span>{r.punch_out ? <span className="font-semibold text-ink-primary tabular-nums">{fmtTime(r.punch_out)}</span> : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></div>
                   </div>
                   )}
@@ -628,7 +641,7 @@ export default function AttendancePage() {
                     ) : r.source === "register" ? (
                       <td colSpan={2} className="px-3 sm:px-4 py-3"><RegisterBadge status={r.status} /></td>
                     ) : (<>
-                    <Td>{r.punch_in ? fmtTime(r.punch_in) : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label="Late" /></Td>
+                    <Td>{r.punch_in ? fmtTime(r.punch_in) : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label={lateLabel(r)} /></Td>
                     <Td>{r.punch_out ? fmtTime(r.punch_out) : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></Td>
                     </>)}
                     <Td>{fmtHours(r.total_hours)}</Td>
