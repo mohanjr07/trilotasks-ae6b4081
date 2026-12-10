@@ -262,9 +262,10 @@ export default function AppLayout() {
       <aside className="hidden md:flex md:w-60 md:flex-col md:fixed md:inset-y-0 border-r border-border bg-card z-30">
         <div className="flex h-[60px] items-center gap-2 px-5 border-b border-border">
           {/* light / dark logo switch instantly with the theme (pure CSS, see ThemeLogo) */}
-          <div className="relative h-28 flex items-center">
+          {/* logo → your dashboard ("/" sends each role to its own dashboard) */}
+          <Link to="/" aria-label="Go to dashboard" title="Dashboard" className="relative h-28 flex items-center">
             <ThemeLogo className="h-28" />
-          </div>
+          </Link>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="space-y-1">
@@ -328,9 +329,9 @@ export default function AppLayout() {
           >
             <div className="flex h-[60px] items-center justify-between px-5 border-b border-border">
               <div className="flex items-center gap-2">
-                <div className="relative h-24 flex items-center">
-            <ThemeLogo className="h-24" />
-                </div>
+                <Link to="/" onClick={() => setSidebarOpen(false)} aria-label="Go to dashboard" className="relative h-24 flex items-center">
+                  <ThemeLogo className="h-24" />
+                </Link>
               </div>
               <button onClick={() => setSidebarOpen(false)} className="text-ink-muted">
                 <X className="h-5 w-5" />
