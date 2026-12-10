@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { CheckCircle2, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
+import { CheckCircle2, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
 import { openFileLink } from "@/lib/nativeFiles";
 import { FilePickButtons, PickedFile } from "@/components/FilePick";
 import { supabase } from "@/integrations/supabase/client";
@@ -108,6 +108,12 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
   const [edit, setEdit] = useState<Lead | "new" | null>(null);
   const [convert, setConvert] = useState<Lead | null>(null);
   const [revs, setRevs] = useState<Lead | null>(null);
+  const [view, setView] = useState<Lead | null>(null);
+  // click anywhere on a lead (not on its buttons / menu) → view it
+  const openView = (l: Lead) => (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button, a, input, [role='menuitem'], [role='menu'], [role='dialog']")) return;
+    setView(l);
+  };
   const [seeAll, setSeeAll] = useState(false);   // phones: only the 4 most recent until "See all"
   const RevChip = ({ l }: { l: Lead }) => (
     <button type="button" onClick={() => setRevs(l)} title="Quotation revisions"
@@ -172,6 +178,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
     <DropdownMenu>
       <DropdownMenuTrigger asChild><button className="rounded p-1 text-ink-muted hover:text-ink-primary" aria-label="More"><MoreVertical className="h-4 w-4" /></button></DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => setView(l)}><Eye className="mr-2 h-3.5 w-3.5" /> View</DropdownMenuItem>
         <DropdownMenuItem onClick={() => setRevs(l)}><History className="mr-2 h-3.5 w-3.5" /> Revisions</DropdownMenuItem>
         <DropdownMenuItem onClick={() => setEdit(l)}><Pencil className="mr-2 h-3.5 w-3.5" /> Edit</DropdownMenuItem>
         {l.converted && !projectOf(l) && <DropdownMenuItem onClick={() => undo(l)}><Undo2 className="mr-2 h-3.5 w-3.5" /> Undo converted</DropdownMenuItem>}
@@ -220,7 +227,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
       <div className="space-y-2 md:hidden">
         {!seeAll && shown.length > 4 && <p className="text-xs font-medium text-ink-muted">Recent leads</p>}
         {(seeAll ? shown : [...shown].sort((a, b) => (b.sort ?? 0) - (a.sort ?? 0)).slice(0, 4)).map((l) => (
-          <div key={l.id} className="rounded-xl border border-border bg-card p-3">
+          <div key={l.id} className="cursor-pointer rounded-xl border border-border bg-card p-3 active:bg-muted/40" onClick={openView(l)}>
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <p className="font-semibold text-ink-primary">{l.name}{l.location ? <span className="font-normal text-ink-muted"> · {l.location}</span> : null}<CompanyChip l={l} /><RevChip l={l} /></p>
@@ -275,7 +282,7 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
           </thead>
           <tbody className="divide-y divide-border">
             {shown.map((l) => (
-              <tr key={l.id} className="align-top hover:bg-muted/30">
+              <tr key={l.id} className="cursor-pointer align-top hover:bg-muted/30" onClick={openView(l)} title="Click to view">
                 <td className="px-2 py-2 text-ink-muted">{l.sl_no ?? ""}</td>
                 <td className="px-2 py-2">
                   <p className="break-words font-medium text-ink-primary">{l.name}<CompanyChip l={l} /><RevChip l={l} /></p>
@@ -319,7 +326,57 @@ function Enquiries({ sheet, leads, summary, projects, latestRev }: { sheet: "PD"
       {edit && <LeadDialog sheet={sheet} lead={edit === "new" ? null : edit} onClose={() => setEdit(null)} />}
       {convert && <ConvertDialog lead={convert} onClose={() => setConvert(null)} />}
       {revs && <RevisionsDialog lead={revs} onClose={() => setRevs(null)} />}
+      {view && (
+        <LeadViewDialog lead={leads.find((x) => x.id === view.id) ?? view} isPD={isPD} project={projectOf(view)} onClose={() => setView(null)}
+          onEdit={() => { const l = view; setView(null); setEdit(l); }}
+          onRevisions={() => { const l = view; setView(null); setRevs(l); }}
+          onConvert={() => { const l = view; setView(null); setConvert(l); }} />
+      )}
     </div>
+  );
+}
+
+function LeadViewDialog({ lead: l, isPD, project, onClose, onEdit, onRevisions, onConvert }: {
+  lead: Lead; isPD: boolean; project: any; onClose: () => void; onEdit: () => void; onRevisions: () => void; onConvert: () => void;
+}) {
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="grid grid-cols-[130px_1fr] gap-2 border-b border-border/60 py-1.5 text-sm last:border-0">
+      <dt className="text-ink-muted">{label}</dt>
+      <dd className="min-w-0 whitespace-pre-line break-words text-ink-primary">{children}</dd>
+    </div>
+  );
+  const has = (v: unknown) => v != null && v !== "";
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-lg max-h-[92dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
+            {l.name}
+            {l.company && <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${companyTone(l.company)}`}>{l.company === "Magic Aisles" ? "MAGIC AISLES" : "TRILO"}</span>}
+          </DialogTitle>
+          <DialogDescription>{[l.sheet, l.sl_no != null ? `#${l.sl_no}` : null, l.location].filter(Boolean).join(" · ")}</DialogDescription>
+        </DialogHeader>
+        <dl>
+          {has(l.status) && <Row label="Status"><span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusTone(l.status)}`}>{l.status}</span></Row>}
+          {has(l.remarks) && <Row label="Remarks">{l.remarks}</Row>}
+          {has(l.products) && <Row label="Products">{l.products}</Row>}
+          {isPD && has(l.sso) && <Row label="SSO">{l.sso}</Row>}
+          {has(l.reference) && <Row label="Reference">{l.reference}</Row>}
+          <Row label="Quoted value">{inr(l.quoted_value)}</Row>
+          {isPD && has(l.final_quoted_value) && <Row label="Final quoted">{inr(l.final_quoted_value)}</Row>}
+          {isPD && has(l.coverage_pct) && <Row label="Coverage">{l.coverage_pct}%</Row>}
+          {has(l.expected_order_date) && <Row label="Expected order">{fmtDate(l.expected_order_date)}</Row>}
+          {has(l.po_number) && <Row label="PO number">{l.po_number}</Row>}
+          {has(l.po_value) && <Row label="PO value">{inr(l.po_value)}</Row>}
+          <Row label="Converted">{l.converted ? `Yes${l.converted_at ? ` · ${format(new Date(l.converted_at), "d MMM yyyy")}` : ""}${project ? ` · Project: ${project.name ?? ""}` : ""}` : "No"}</Row>
+        </dl>
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <Button variant="outline" className="gap-1.5" onClick={onRevisions}><History className="h-4 w-4" /> Revisions</Button>
+          {!l.converted && <Button variant="outline" className="gap-1.5" onClick={onConvert}><CheckCircle2 className="h-4 w-4" /> Convert</Button>}
+          <Button className="gap-1.5" onClick={onEdit}><Pencil className="h-4 w-4" /> Edit</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
