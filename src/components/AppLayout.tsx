@@ -3,6 +3,7 @@ import { usePendingCounts } from "@/hooks/usePendingCounts";
 import { initPush } from "@/lib/push";
 import { Outlet, useLocation, useNavigate, Link } from "react-router-dom";
 import InstallAppBanner from "@/components/InstallAppBanner";
+import FormDraftKeeper from "@/components/FormDraftKeeper";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard, CheckSquare, Users, Calendar, BarChart3,
@@ -418,6 +419,7 @@ export default function AppLayout() {
           </Link>
         </header>
         )}
+        <FormDraftKeeper userId={authUser?.id ?? profile?.id} />
         <main className={cn("flex-1 px-4 pt-2 pb-32 md:px-8 md:py-8 mx-auto w-full", location.pathname.startsWith("/leads") ? "max-w-none" : "max-w-[1280px]")}>
           <InstallAppBanner />
           <AnnouncementPopup />
