@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { FileText, Plus, Loader2, Upload, X, Pencil, ExternalLink, ClipboardList, Camera, ImageIcon } from "lucide-react";
+import { FileText, Plus, Loader2, Upload, X, Pencil, ExternalLink, ClipboardList, Camera, ImageIcon, Trash2 } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { supabase } from "@/integrations/supabase/client";
 import { openFileLink } from "@/lib/nativeFiles";
@@ -94,6 +94,15 @@ export async function openPODoc(po: Pick<PO, "doc_path">) {
 }
 
 // ── form ─────────────────────────────────────────────────────────────────────
+/** Delete an order's uploaded document (the file and the link to it). */
+export async function deletePODoc(po: Pick<PO, "id" | "doc_path">) {
+  if (!po.doc_path) return;
+  const { data, error } = await sb.from("purchase_orders").update({ doc_path: null, doc_name: null }).eq("id", po.id).select("id");
+  if (error) throw error;
+  if (!data?.length) throw new Error("You don't have permission to change this order");
+  await supabase.storage.from(BUCKET).remove([po.doc_path]).catch(() => {});
+}
+
 export type PODraft = { kind: OrderKind; po_number: string; party: string; po_date: string; value: string; taxable: string; notes: string; file: File | null };
 export const emptyPODraft = (kind: OrderKind = "customer"): PODraft =>
   ({ kind, po_number: "", party: "", po_date: format(new Date(), "yyyy-MM-dd"), value: "", taxable: "", notes: "", file: null });
@@ -161,6 +170,11 @@ export function PODraftFields({ value, onChange, existingDoc }: { value: PODraft
 /** Insert or update an SO / PO (uploads the document first). */
 export async function savePO(projectId: string, d: PODraft, existing?: PO | null) {
   const s = KIND_SHORT[d.kind];
+  // the file on record now (it may have been deleted since this form was opened)
+  if (existing) {
+    const { data: cur } = await sb.from("purchase_orders").select("doc_path, doc_name").eq("id", existing.id).maybeSingle();
+    if (cur) existing = { ...existing, doc_path: cur.doc_path, doc_name: cur.doc_name };
+  }
   if (!d.po_number.trim()) throw new Error(`Enter the ${s} number`);
   if (d.kind === "customer" && !d.file && !existing?.doc_path) throw new Error("Upload the SO document");
   if (d.kind === "customer" && d.value !== "" && d.taxable !== "" && Number(d.value) < Number(d.taxable))
@@ -339,6 +353,24 @@ export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }
   const canSplit = ["admin", "super_admin"].includes(profile?.role ?? "") || (profile?.email ?? "").toLowerCase() === "anu@triloautomation.com";
   const [splitFor, setSplitFor] = useState<{ id: string; amount?: number; purpose?: string; po_id?: string | null } | null>(null);
   const s = po ? KIND_SHORT[po.kind] : "";
+  const qc = useQueryClient();
+  const [docGone, setDocGone] = useState<string | null>(null);   // id of the order whose file was just deleted
+  const [deletingDoc, setDeletingDoc] = useState(false);
+  const removeDoc = async () => {
+    if (!po?.doc_path) return;
+    if (!confirm(`Delete the uploaded file "${po.doc_name ?? `${s} document`}"? This can't be undone.${po.kind === "customer" ? " You can upload a new one with Edit." : ""}`)) return;
+    setDeletingDoc(true);
+    try {
+      await deletePODoc(po);
+      setDocGone(po.id);
+      qc.invalidateQueries({ queryKey: ["purchase-orders"] });
+      toast.success("File deleted");
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't delete the file");
+    } finally {
+      setDeletingDoc(false);
+    }
+  };
   const list = useMemo(() => (po && isPO ? rows.filter((r) => r.po_id === po.id).sort((a, b) => b.created_at.localeCompare(a.created_at)) : []), [po, isPO, rows]);
   // running total of approved payments against the PO, day by day
   const chart = useMemo(() => {
@@ -435,10 +467,18 @@ export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }
             {po.notes && <p className="whitespace-pre-wrap rounded-lg bg-muted/40 p-3 text-sm text-ink-secondary">{po.notes}</p>}
 
             <div className="flex flex-wrap gap-2">
-              {po.doc_path && (
-                <Button variant="outline" size="sm" className="max-w-full gap-1.5" onClick={() => openPODoc(po)}>
-                  <FileText className="h-4 w-4 shrink-0" /> <span className="min-w-0 truncate">{po.doc_name ?? `${s} document`}</span> <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                </Button>
+              {po.doc_path && docGone !== po.id && (
+                <div className="flex max-w-full items-center">
+                  <Button variant="outline" size="sm" className={`max-w-full gap-1.5 ${onEdit ? "rounded-r-none" : ""}`} onClick={() => openPODoc(po)}>
+                    <FileText className="h-4 w-4 shrink-0" /> <span className="min-w-0 truncate">{po.doc_name ?? `${s} document`}</span> <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                  </Button>
+                  {onEdit && (
+                    <Button variant="outline" size="sm" className="rounded-l-none border-l-0 px-2 text-ink-muted hover:text-destructive" onClick={removeDoc} disabled={deletingDoc}
+                      title="Delete this file" aria-label="Delete this file">
+                      {deletingDoc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                    </Button>
+                  )}
+                </div>
               )}
               {onEdit && (
                 <Button variant="outline" size="sm" className="gap-1.5" onClick={onEdit}><Pencil className="h-4 w-4" /> Edit {s}</Button>
