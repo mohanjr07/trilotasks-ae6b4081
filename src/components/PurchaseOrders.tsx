@@ -107,7 +107,7 @@ export type PODraft = { kind: OrderKind; po_number: string; party: string; po_da
 export const emptyPODraft = (kind: OrderKind = "customer"): PODraft =>
   ({ kind, po_number: "", party: "", po_date: format(new Date(), "yyyy-MM-dd"), value: "", taxable: "", notes: "", file: null });
 
-export function PODraftFields({ value, onChange, existingDoc }: { value: PODraft; onChange: (d: PODraft) => void; existingDoc?: string | null }) {
+export function PODraftFields({ value, onChange, existingDoc, onDeleteExisting }: { value: PODraft; onChange: (d: PODraft) => void; existingDoc?: string | null; onDeleteExisting?: () => void }) {
   const set = (patch: Partial<PODraft>) => onChange({ ...value, ...patch });
   const s = KIND_SHORT[value.kind];
   return (
@@ -158,7 +158,16 @@ export function PODraftFields({ value, onChange, existingDoc }: { value: PODraft
           <PickedFile file={value.file} onRemove={() => set({ file: null })} />
         ) : (
           <>
-            {existingDoc && <p className="mb-1.5 text-xs text-ink-muted">Current: {existingDoc} — pick a new one to replace it</p>}
+            {existingDoc && (
+              <p className="mb-1.5 flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
+                <span>Current: {existingDoc} — pick a new one to replace it</span>
+                {onDeleteExisting && (
+                  <button type="button" onClick={onDeleteExisting} className="inline-flex items-center gap-1 font-medium text-destructive hover:underline">
+                    <Trash2 className="h-3 w-3" /> Delete file
+                  </button>
+                )}
+              </p>
+            )}
             <FilePickButtons onPick={(f) => set({ file: f })} />
           </>
         )}
@@ -210,6 +219,7 @@ export function POEditDialog({ projectId, projectName, po, kind = "customer", op
 }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<PODraft>(() => emptyPODraft(kind));
+  const [docGone, setDocGone] = useState<string | null>(null);   // the file was deleted while this was open
   const [saving, setSaving] = useState(false);
   const [lastKey, setLastKey] = useState("");
   // one PO for several projects (Purchase Orders only)
@@ -261,7 +271,16 @@ export function POEditDialog({ projectId, projectName, po, kind = "customer", op
           <DialogTitle>{po ? `Edit ${label.toLowerCase()}` : `Add ${label.toLowerCase()}`}</DialogTitle>
           {projectName && <DialogDescription>{projectName}</DialogDescription>}
         </DialogHeader>
-        <PODraftFields value={draft} onChange={setDraft} existingDoc={po?.doc_name} />
+        <PODraftFields value={draft} onChange={setDraft} existingDoc={po?.doc_path && docGone !== po.id ? po.doc_name ?? "uploaded file" : null}
+          onDeleteExisting={po?.doc_path ? async () => {
+            if (!confirm(`Delete the uploaded file "${po.doc_name ?? "file"}"? This can't be undone.`)) return;
+            try {
+              await deletePODoc(po);
+              setDocGone(po.id);
+              qc.invalidateQueries({ queryKey: ["purchase-orders"] });
+              toast.success("File deleted");
+            } catch (e: any) { toast.error(e?.message ?? "Couldn't delete the file"); }
+          } : undefined} />
         {isVendor && (
           <div className="space-y-2">
             <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink-primary">
@@ -293,12 +312,36 @@ function Bar({ pct }: { pct: number }) {
 }
 
 /** Cards of SOs or POs; tap one to open its detail. */
-export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty, compact }: {
+export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty, compact, canDeleteDoc }: {
   pos: PO[]; rows: POPayment[]; projectName?: (id: string) => string; onOpen: (po: PO) => void;
   onAdd?: () => void; addLabel?: string; empty?: string;
   compact?: boolean;   // just number, party and value (no totals)
+  canDeleteDoc?: boolean;   // show 🗑 next to the uploaded file
 }) {
   const { data: allocs = [] } = usePOAllocations();
+  const qc = useQueryClient();
+  const [gone, setGone] = useState<string[]>([]);   // files just deleted
+  const [busy, setBusy] = useState<string | null>(null);
+  const delDoc = async (po: PO) => {
+    if (!confirm(`Delete the uploaded file "${po.doc_name ?? `${KIND_SHORT[po.kind]} document`}" of ${KIND_SHORT[po.kind]} ${po.po_number}? This can't be undone.`)) return;
+    setBusy(po.id);
+    try {
+      await deletePODoc(po);
+      setGone((g) => [...g, po.id]);
+      qc.invalidateQueries({ queryKey: ["purchase-orders"] });
+      toast.success("File deleted");
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't delete the file");
+    } finally {
+      setBusy(null);
+    }
+  };
+  // a <span role="button"> because the whole card is already a button
+  const act = (fn: () => void) => ({
+    role: "button" as const, tabIndex: 0,
+    onClick: (e: React.MouseEvent) => { e.stopPropagation(); fn(); },
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); fn(); } },
+  });
   return (
     <div className="space-y-2">
       {pos.map((po) => {
@@ -312,7 +355,19 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
               <span className="font-heading text-sm font-bold text-ink-primary">{s} {po.po_number}</span>
               {po.status === "closed" && <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-ink-muted">Closed</span>}
               {sharedWith > 1 && <span className="rounded-full bg-accent-light px-2 py-0.5 text-[10px] font-semibold text-primary">Shared · {sharedWith} projects</span>}
-              {po.doc_path && <FileText className="h-3.5 w-3.5 text-ink-muted" />}
+              {po.doc_path && !gone.includes(po.id) && (
+                <span className="inline-flex items-center gap-0.5">
+                  <span {...act(() => openPODoc(po))} title={`Open ${po.doc_name ?? "file"}`} className="rounded p-0.5 text-ink-muted hover:bg-muted hover:text-primary">
+                    <FileText className="h-3.5 w-3.5" />
+                  </span>
+                  {canDeleteDoc && (
+                    <span {...act(() => { if (busy !== po.id) delDoc(po); })} title="Delete the uploaded file" aria-label="Delete the uploaded file"
+                      className="rounded p-0.5 text-ink-muted hover:bg-destructive/10 hover:text-destructive">
+                      {busy === po.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                    </span>
+                  )}
+                </span>
+              )}
               <span className="ml-auto text-xs text-ink-muted">
                 {compact || po.kind === "customer" ? (po.value != null ? inr(Number(po.value)) : "") : `${t.count} payment${t.count === 1 ? "" : "s"}`}
               </span>

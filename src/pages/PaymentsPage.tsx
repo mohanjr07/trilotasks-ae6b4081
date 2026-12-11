@@ -4,8 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wallet, Plus, X, Paperclip, FileText, CheckCircle2, XCircle, Clock,
-  ExternalLink, Loader2, Trash2, ShieldCheck, Download, PauseCircle, PlayCircle,
-} from "lucide-react";
+  ExternalLink, Loader2, Trash2, ShieldCheck, Download, PauseCircle, PlayCircle, Pencil } from "lucide-react";
 import PaymentComments from "@/components/PaymentComments";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -85,6 +84,24 @@ export default function PaymentsPage() {
 
   const [tab, setTab] = useState<"all" | "pending" | "approved" | "rejected" | "topay" | "onhold">("all");
   const [holdNote, setHoldNote] = useState<string | null>(null);   // admin typing the hold reason
+  const [editPay, setEditPay] = useState<{ purpose: string; amount: string; sub: string } | null>(null);   // editing the request
+  const canEditPay = (r: { requester_id: string; status: string; paid_at?: string | null }) =>
+    isAdmin || isPayer || (r.requester_id === user?.id && (r.status === "pending" || r.status === "pending_verification") && !r.paid_at);
+  const editMutation = useMutation({
+    mutationFn: async (v: { id: string; purpose: string; amount: number; sub: string | null }) => {
+      const { error } = await (supabase as any).rpc("edit_payment_request", { p_id: v.id, p_purpose: v.purpose, p_amount: v.amount, p_sub_project: v.sub });
+      if (error) throw new Error(/edit_payment_request|schema cache|function/i.test(error.message ?? "") && /exist|find|cache/i.test(error.message ?? "") ? "Run TRILO_payment_edit.sql in Supabase first" : error.message);
+    },
+    onSuccess: (_d, v) => {
+      setSelected((s) => (s && s.id === v.id ? ({ ...s, purpose: v.purpose, amount: v.amount, sub_project: v.sub } as any) : s));
+      setEditPay(null);
+      qc.invalidateQueries({ queryKey: ["payment-requests"] });
+      qc.invalidateQueries({ queryKey: ["project-expenses"] });
+      qc.invalidateQueries({ queryKey: ["payment-comments", v.id] });
+      toast.success("Payment request updated");
+    },
+    onError: (e: any) => toast.error(e.message),
+  });
   const [requestOpen, setRequestOpen] = useState(false);
   const [selected, setSelected] = useState<PaymentRequest | null>(null);
   const [rejectNote, setRejectNote] = useState<string | null>(null);
@@ -472,7 +489,7 @@ export default function PaymentsPage() {
           <>
             <motion.div
               initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/40 z-40" onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); setHoldNote(null); }}
+              className="fixed inset-0 bg-black/40 z-40" onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); setHoldNote(null); setEditPay(null); }}
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -486,15 +503,51 @@ export default function PaymentsPage() {
                       {format(new Date(selected.created_at), "MMM d, yyyy 'at' h:mm a")}
                     </p>
                   </div>
-                  <button onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); setHoldNote(null); }} className="text-ink-muted hover:text-ink-primary shrink-0">
+                  <button onClick={() => { setSelected(null); setRejectNote(null); setComment(""); setPaying(false); setReceipt(null); setHoldNote(null); setEditPay(null); }} className="text-ink-muted hover:text-ink-primary shrink-0">
                     <X className="h-5 w-5" />
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
-                  <span className="text-sm text-ink-secondary">Amount</span>
-                  <span className="font-heading text-lg font-bold text-ink-primary">{formatINR(selected.amount)}</span>
-                </div>
+                {editPay ? (
+                  <div className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
+                    <label className="block text-xs font-medium text-ink-muted">What is it for *
+                      <Input value={editPay.purpose} onChange={(e) => setEditPay({ ...editPay, purpose: e.target.value })} className="mt-1 h-9" />
+                    </label>
+                    <label className="block text-xs font-medium text-ink-muted">Amount (₹) *
+                      <Input type="number" inputMode="decimal" min={0} step="0.01" value={editPay.amount} disabled={!!selected.paid_at}
+                        onChange={(e) => setEditPay({ ...editPay, amount: e.target.value })} className="mt-1 h-9" />
+                      {selected.paid_at && <span className="mt-1 block text-[11px]">Already paid — the amount can't be changed.</span>}
+                    </label>
+                    <div className="text-xs font-medium text-ink-muted">Subproject
+                      <Select value={editPay.sub || "__none__"} onValueChange={(v) => setEditPay({ ...editPay, sub: v === "__none__" ? "" : v })}>
+                        <SelectTrigger className="mt-1 h-9"><SelectValue placeholder="Select a subproject" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">None</SelectItem>
+                          {SUB_PROJECTS.map((x) => <SelectItem key={x.key} value={x.key}>{x.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <p className="text-[11px] text-ink-muted">The change is noted in the comments below. Project and PO are changed in their own boxes.</p>
+                    <div className="flex justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setEditPay(null)} disabled={editMutation.isPending}>Cancel</Button>
+                      <Button size="sm" disabled={editMutation.isPending || !editPay.purpose.trim() || !(Number(editPay.amount) > 0)}
+                        onClick={() => editMutation.mutate({ id: selected.id, purpose: editPay.purpose.trim(), amount: Number(editPay.amount), sub: editPay.sub || null })}>
+                        {editMutation.isPending && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />} Save changes
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 p-3">
+                    <span className="text-sm text-ink-secondary">Amount</span>
+                    <span className="ml-auto font-heading text-lg font-bold text-ink-primary">{formatINR(selected.amount)}</span>
+                    {canEditPay(selected as any) && !imported(selected) && (
+                      <Button variant="outline" size="sm" className="h-7 gap-1 px-2" title="Edit this request"
+                        onClick={() => setEditPay({ purpose: selected.purpose ?? "", amount: String(selected.amount ?? ""), sub: selected.sub_project ?? "" })}>
+                        <Pencil className="h-3.5 w-3.5" /> Edit
+                      </Button>
+                    )}
+                  </div>
+                )}
 
                 {selected.on_hold && (
                   <div className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm">
