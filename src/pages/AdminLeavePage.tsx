@@ -1,5 +1,5 @@
 import { Fragment, useState, useEffect } from "react";
-import { endsNextDay, fmtMinutes, rangeLabel, rangeMinutes } from "@/lib/timeRange";
+import { endsNextDay, fmtMinutes, nextDate, rangeLabel, rangeMinutes, savedNextDay } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle, Pencil } from "lucide-react";
@@ -242,7 +242,7 @@ export default function AdminLeavePage() {
                 {" · "}
                 {req.start_date && format(new Date(req.start_date), "MMM d")}
                 {req.end_date && req.end_date !== req.start_date && `–${format(new Date(req.end_date), "MMM d")}`}
-                {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time)}`}
+                {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time, savedNextDay(req))}`}
               </p>
             </div>
             <div className="flex items-center gap-2 w-full sm:w-auto pl-[52px] sm:pl-0">
@@ -383,7 +383,7 @@ function LeaveDetailModal({ request, onClose }: { request: any; onClose: () => v
                   {request.end_date && request.end_date !== request.start_date
                     ? ` – ${format(new Date(request.end_date), "MMM d, yyyy")}`
                     : ""}
-                  {request.start_time && ` · ${rangeLabel(request.start_time, request.end_time)}`}
+                  {request.start_time && ` · ${rangeLabel(request.start_time, request.end_time, savedNextDay(request))}`}
                 </span>
               </div>
               {request.reason && (
@@ -525,6 +525,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
   // "Permission" time range — only used when leaveCategory === "permission"
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
+  const [nextDay, setNextDay] = useState(false);   // On Duty: the end time is on the next day
 
   const isPermission = leaveCategory === "permission";
   // Half-day is allowed for everything that isn't a Permission (which is
@@ -534,6 +535,8 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
   // On Duty can also be a From–To time range
   const isOdTime = leaveCategory === "on_duty" && duration === "time";
   const needsTime = isPermission || isOdTime;
+  // On Duty can end the next day: automatically when the end time is earlier than the start, or ticked
+  const overnight = isOdTime && endsNextDay(startTime, endTime, nextDay);
 
   const resetForm = () => {
     setEmployeeIds([]);
@@ -547,6 +550,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
     setHalfDayPeriod("AM");
     setStartTime("");
     setEndTime("");
+    setNextDay(false);
   };
 
   // editing: start from the leave's current values
@@ -562,6 +566,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
     setHalfDayPeriod(editing.half_day_period === "PM" ? "PM" : "AM");
     setStartTime(editing.start_time ? String(editing.start_time).slice(0, 5) : "");
     setEndTime(editing.end_time ? String(editing.end_time).slice(0, 5) : "");
+    setNextDay(savedNextDay(editing));
     // after the category effect below has run
     setTimeout(() => setDuration(editing.is_half_day ? "half" : editing.start_time && cat === "on_duty" ? "time" : "full"), 0);
   }, [open, editing?.id]);
@@ -601,7 +606,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
           return false;
         }
         // On Duty may run past midnight (8:00 PM → 1:00 AM); Permission stays within the day
-        if (startTime === endTime || (isPermission && startTime > endTime)) {
+        if ((startTime === endTime && !overnight) || (isPermission && startTime > endTime)) {
           toast.error("End time must be after start time");
           return false;
         }
@@ -615,7 +620,7 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
         leave_category: leaveCategory,
         start_date: startDate,
         // Half-day and Permission both collapse to a single date
-        end_date: isHalfDay || needsTime ? startDate : endDate || startDate,
+        end_date: overnight ? nextDate(startDate) : isHalfDay || needsTime ? startDate : endDate || startDate,
         reason: reason.trim(),
         comp_off_for: leaveCategory === "comp_off" ? compOffFor : null,
         status: "approved",
@@ -842,9 +847,18 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
                       <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
                     </div>
                   </div>
-                  {startTime && endTime && startTime !== endTime && !(isPermission && startTime > endTime) && (
+                  {isOdTime && (
+                    <label className="-mt-1 flex items-center gap-2 text-sm text-ink-secondary">
+                      <input type="checkbox" className="h-4 w-4 accent-primary"
+                        checked={overnight} disabled={!!startTime && !!endTime && endTime < startTime}
+                        onChange={(e) => setNextDay(e.target.checked)} />
+                      End time is on the next day
+                    </label>
+                  )}
+                  {startTime && endTime && (startTime !== endTime || overnight) && !(isPermission && startTime > endTime) && (
                     <p className="-mt-2 text-[11px] text-ink-muted">
-                      Total <b>{fmtMinutes(rangeMinutes(startTime, endTime))}</b>{endsNextDay(startTime, endTime) ? " — ends the next day" : ""}
+                      Total <b>{fmtMinutes(rangeMinutes(startTime, endTime, overnight))}</b>
+                      {overnight && startDate ? ` — ends on ${format(new Date(nextDate(startDate) + "T00:00:00"), "d MMM")}` : overnight ? " — ends the next day" : ""}
                     </p>
                   )}
                 </>

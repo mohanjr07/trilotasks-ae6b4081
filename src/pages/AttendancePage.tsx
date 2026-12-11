@@ -6,7 +6,7 @@
 //  employees see only their own rows (enforced by RLS).
 // ─────────────────────────────────────────────────────────────────────────────
 import { useEffect, useMemo, useState } from "react";
-import { rangeLabel } from "@/lib/timeRange";
+import { rangeLabel, savedNextDay } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -880,7 +880,7 @@ function LeaveDayBadge({ leaves }: { leaves: OdRow[] }) {
 }
 /** "PM", "4:51 PM – 6:00 PM" or "" (full day) */
 function odText(o: OdRow) {
-  if (o.start_time && o.end_time) return rangeLabel(o.start_time, o.end_time);   // e.g. 8:00 PM – 1:00 AM (next day) · 5h
+  if (o.start_time && o.end_time) return rangeLabel(o.start_time, o.end_time, savedNextDay(o));   // e.g. 8:00 PM – 1:00 AM (next day) · 5h
   if (o.is_half_day) return o.half_day_period === "PM" ? "afternoon" : "morning";
   return "";
 }

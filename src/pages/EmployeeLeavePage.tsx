@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { endsNextDay, fmtMinutes, rangeLabel, rangeMinutes } from "@/lib/timeRange";
+import { endsNextDay, fmtMinutes, nextDate, rangeLabel, rangeMinutes, savedNextDay } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion } from "framer-motion";
 import { Plus, Calendar as CalendarIcon } from "lucide-react";
@@ -121,7 +121,7 @@ export default function EmployeeLeavePage() {
                 <p className="text-sm text-ink-primary font-medium">
                   {req.start_date && format(new Date(req.start_date), "MMM d, yyyy")}
                   {req.end_date && req.end_date !== req.start_date && ` — ${format(new Date(req.end_date), "MMM d, yyyy")}`}
-                  {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time)}`}
+                  {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time, savedNextDay(req))}`}
                 </p>
                 <p className="text-xs text-ink-muted mt-1">{req.reason}</p>
                 {req.reviewer?.full_name && (req.status === "approved" || req.status === "rejected") && (
@@ -164,6 +164,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
   // Permission state — a short time-based leave on a single date
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
+  const [nextDay, setNextDay] = useState(false);   // On Duty: the end time is on the next day
 
   // Strip seconds ("14:30:00" -> "14:30") for display
   const fmtTime = (t?: string | null) => (t ? t.slice(0, 5) : "");
@@ -286,6 +287,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
   const casualHalf = effectiveCategory === "casual_leave" && isHalfDay;
   const singleDate = casualHalf || odHalf || odTime || isCompOff;
   const needsTime = isPermission || odTime;
+  const overnight = odTime && endsNextDay(startTime, endTime, nextDay);
 
   // Validate that a YYYY-MM-DD string is a real calendar date.
   // JS's Date constructor silently rolls invalid days (e.g. "2026-06-31" → Jul 1),
@@ -379,7 +381,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
           throw new Error("missing time");
         }
         // On Duty may run past midnight (8:00 PM → 1:00 AM); Permission stays within the day
-        if (startTime === endTime || (isPermission && startTime > endTime)) {
+        if ((startTime === endTime && !overnight) || (isPermission && startTime > endTime)) {
           toast.error("End time must be after start time");
           throw new Error("bad time range");
         }
@@ -391,7 +393,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
         reason,
         start_date: startDate,
         // Permission and half-day both collapse to a single date
-        end_date: isPermission || singleDate ? startDate : (endDate || startDate),
+        end_date: overnight ? nextDate(startDate) : isPermission || singleDate ? startDate : (endDate || startDate),
         leave_category: isPermission ? "permission" : effectiveCategory,
       };
       if (isCompOff) payload.comp_off_for = compOffFor;
@@ -432,6 +434,7 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
       setEndDate("");
       setStartTime("");
       setEndTime("");
+      setNextDay(false);
       setReason("");
       onClose();
     },
@@ -615,12 +618,20 @@ function NewLeaveModal({ open, onClose }: { open: boolean; onClose: () => void }
                       <Input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className="h-10" />
                     </div>
                   </div>
-                  {startTime && endTime && (startTime < endTime || (!isPermission && startTime !== endTime)) && (
+                  {odTime && (
+                    <label className="-mt-1 flex items-center gap-2 text-sm text-ink-secondary">
+                      <input type="checkbox" className="h-4 w-4 accent-primary"
+                        checked={overnight} disabled={!!startTime && !!endTime && endTime < startTime}
+                        onChange={(e) => setNextDay(e.target.checked)} />
+                      End time is on the next day
+                    </label>
+                  )}
+                  {startTime && endTime && (startTime < endTime || (!isPermission && (startTime !== endTime || overnight))) && (
                     <p className="text-[11px] text-ink-muted -mt-2">
                       You're requesting {isPermission ? "permission" : "on duty"} from {fmtTime(startTime)} to {fmtTime(endTime)}
-                      {endsNextDay(startTime, endTime) ? " (next day)" : ""}
+                      {overnight ? " (next day)" : ""}
                       {startDate && isValidDate(startDate) && ` on ${format(new Date(startDate), "MMM d, yyyy")}`}
-                      {" — "}<b>total {fmtMinutes(rangeMinutes(startTime, endTime))}</b>.
+                      {" — "}<b>total {fmtMinutes(rangeMinutes(startTime, endTime, overnight))}</b>.
                     </p>
                   )}
                 </>
