@@ -444,6 +444,25 @@ export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }
   const qc = useQueryClient();
   const [docGone, setDocGone] = useState<string | null>(null);   // id of the order whose file was just deleted
   const [deletingDoc, setDeletingDoc] = useState(false);
+  const [deletingPO, setDeletingPO] = useState(false);
+  const removePO = async () => {
+    if (!po) return;
+    const n = rows.filter((r) => r.po_id === po.id).length;
+    if (!confirm(`Delete ${s} ${po.po_number}?${n ? `\n\nIts ${n} payment${n === 1 ? "" : "s"} will NOT be deleted — they just won't be linked to this ${s} any more.` : ""}\nIts uploaded file and invoices are deleted. This can't be undone.`)) return;
+    setDeletingPO(true);
+    try {
+      await deletePO(po);
+      qc.invalidateQueries({ queryKey: ["purchase-orders"] });
+      qc.invalidateQueries({ queryKey: ["project-expenses"] });
+      qc.invalidateQueries({ queryKey: ["payment-requests"] });
+      toast.success(`${s} ${po.po_number} deleted`);
+      onClose();
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't delete");
+    } finally {
+      setDeletingPO(false);
+    }
+  };
   const removeDoc = async () => {
     if (!po?.doc_path) return;
     if (!confirm(`Delete the uploaded file "${po.doc_name ?? `${s} document`}"? This can't be undone.${po.kind === "customer" ? " You can upload a new one with Edit." : ""}`)) return;
@@ -570,6 +589,11 @@ export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }
               )}
               {onEdit && (
                 <Button variant="outline" size="sm" className="gap-1.5" onClick={onEdit}><Pencil className="h-4 w-4" /> Edit {s}</Button>
+              )}
+              {canSplit && (
+                <Button variant="outline" size="sm" className="gap-1.5 border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={removePO} disabled={deletingPO}>
+                  {deletingPO ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />} Delete {s}
+                </Button>
               )}
             </div>
 
