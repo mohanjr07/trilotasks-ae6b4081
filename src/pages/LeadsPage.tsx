@@ -8,12 +8,15 @@ import { useMemo, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { BarChart3, CheckCircle2, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
+import { BarChart3, CheckCircle2, Hourglass, Inbox, Target, Trophy, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
 import { openFileLink } from "@/lib/nativeFiles";
 import { FilePickButtons, PickedFile } from "@/components/FilePick";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import AnimatedPage from "@/components/AnimatedPage";
+import AnimatedPage, { staggerContainer } from "@/components/AnimatedPage";
+import StatCard from "@/components/StatCard";
+import { motion } from "framer-motion";
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -89,7 +92,7 @@ export default function LeadsPage() {
   const { profile } = useAuth();
   const allowed = canSeeLeads(profile as any);
   const { data, isLoading } = useLeadsData(allowed);
-  const [tab, setTab] = useState<Tab>("ENQ");
+  const [tab, setTab] = useState<Tab>("DASH");   // Leads opens on its dashboard
   const [year, setYear] = useState<number | "ALL" | null>(null);   // null = the latest year that has leads
   const allLeads = data?.leads ?? [];
   const years = useMemo(() => {
@@ -674,10 +677,22 @@ function SummaryLines({ section, title = "Summary", rows: allRows, autoTotal = f
 }
 
 // ── dashboard ───────────────────────────────────────────────────────────────
+const STAGE_COLOR: Record<Bucket, string> = {
+  WON: "hsl(142,72%,39%)", PO_PENDING: "hsl(32,95%,44%)", IN_PROGRESS: "hsl(224,72%,53%)", ON_HOLD: "hsl(220,9%,62%)", LOST: "hsl(0,72%,51%)",
+};
+/** ₹32.2 Cr / ₹4.5 L / ₹82,000 */
+const inrShort = (v: number) => {
+  const n = Math.abs(v);
+  if (n >= 1e7) return `₹${(v / 1e7).toFixed(n >= 1e9 ? 0 : 2).replace(/\.(\d*?)0+$/, ".$1").replace(/\.$/, "")} Cr`;
+  if (n >= 1e5) return `₹${(v / 1e5).toFixed(1).replace(/\.0$/, "")} L`;
+  return inr(v);
+};
+const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join("").toUpperCase() || "—";
+
 function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; yearLabel: string; byYear: boolean }) {
   const [company, setCompany] = useState<string>("ALL");
   const [kind, setKind] = useState<"ALL" | "PD" | "PC">("ALL");
-  const leads = all.filter((l) => (company === "ALL" || (company === "NONE" ? !l.company : l.company === company)) && (kind === "ALL" || l.sheet === kind));
+  const leads = all.filter((l) => (company === "ALL" || l.company === company) && (kind === "ALL" || l.sheet === kind));
   const sum = (xs: Lead[], f: (l: Lead) => number = leadValue) => xs.reduce((t, l) => t + f(l), 0);
   const by = useMemo(() => {
     const m: Record<Bucket, Lead[]> = { WON: [], PO_PENDING: [], IN_PROGRESS: [], ON_HOLD: [], LOST: [] };
@@ -685,29 +700,30 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
     return m;
   }, [leads]);
   const won = by.WON, lost = by.LOST;
-  const winRate = won.length + lost.length ? Math.round((won.length / (won.length + lost.length)) * 100) : null;
+  const winRate = won.length + lost.length ? Math.round((won.length / (won.length + lost.length)) * 100) : 0;
   const wonValue = sum(won, (l) => Number(l.po_value ?? leadValue(l)));
   const open = [...by.PO_PENDING, ...by.IN_PROGRESS, ...by.ON_HOLD];
 
   // enquiries per month (one year) or per year (all years)
-  const periods = useMemo(() => {
+  const trend = useMemo(() => {
     const m = new Map<string, { n: number; v: number }>();
-    if (!byYear) for (let i = 0; i < 12; i++) m.set(String(i), { n: 0, v: 0 });
+    if (!byYear) for (let i = 0; i < 12; i++) m.set(String(i).padStart(2, "0"), { n: 0, v: 0 });
     for (const l of leads) {
       const d = l.enquiry_date ?? l.created_at ?? "";
-      const k = byYear ? d.slice(0, 4) : String(Number(d.slice(5, 7)) - 1);
+      const k = byYear ? d.slice(0, 4) : String(Number(d.slice(5, 7)) - 1).padStart(2, "0");
       const e = m.get(k) ?? { n: 0, v: 0 };
       e.n++; e.v += leadValue(l); m.set(k, e);
     }
-    const rows = [...m.entries()].map(([k, e]) => ({ label: byYear ? k : format(new Date(2026, Number(k), 1), "MMM"), ...e, k }));
-    return byYear ? rows.sort((a, b) => a.k.localeCompare(b.k)) : rows;
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([k, e]) => ({ label: byYear ? k : format(new Date(2026, Number(k), 1), "MMM"), enquiries: e.n, value: e.v }));
   }, [leads, byYear]);
-  const maxN = Math.max(1, ...periods.map((p) => p.n));
 
-  // by salesperson
+  const stages = BUCKETS.map((b) => ({ ...b, n: by[b.k].length, v: sum(by[b.k]), color: STAGE_COLOR[b.k] }));
+  const stageTotal = stages.reduce((t, x) => t + x.v, 0);
+
   const sso = useMemo(() => {
     const m = new Map<string, Lead[]>();
-    for (const l of leads) { const k = (l.sso ?? "").trim() || "—"; m.set(k, [...(m.get(k) ?? []), l]); }
+    for (const l of leads) { const k = (l.sso ?? "").trim() || "Not assigned"; m.set(k, [...(m.get(k) ?? []), l]); }
     return [...m.entries()].map(([name, xs]) => ({
       name, n: xs.length, value: sum(xs),
       won: xs.filter((l) => bucketOf(l) === "WON").length,
@@ -715,141 +731,175 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
       lost: xs.filter((l) => bucketOf(l) === "LOST").length,
     })).sort((a, b) => b.value - a.value);
   }, [leads]);
+  const maxSso = Math.max(1, ...sso.map((r) => r.value));
 
   const today = format(new Date(), "yyyy-MM-dd");
-  const expected = open.filter((l) => l.expected_order_date).sort((a, b) => (a.expected_order_date! < b.expected_order_date! ? -1 : 1)).slice(0, 8);
+  const expected = open.filter((l) => l.expected_order_date).sort((a, b) => (a.expected_order_date! < b.expected_order_date! ? -1 : 1)).slice(0, 7);
   const biggest = [...open].sort((a, b) => leadValue(b) - leadValue(a)).slice(0, 6);
-  const maxBucket = Math.max(1, ...BUCKETS.map((b) => sum(by[b.k])));
 
-  const Tile = ({ label, n, value, tone, sub }: { label: string; n: number | string; value?: number; tone?: string; sub?: string }) => (
-    <div className="rounded-xl border border-border bg-card p-3">
-      <p className="text-xs font-medium text-ink-muted">{label}</p>
-      <p className={`mt-0.5 font-heading text-2xl font-bold tabular-nums ${tone ?? "text-ink-primary"}`}>{n}</p>
-      {value != null && <p className="text-xs tabular-nums text-ink-secondary">{inr(value)}</p>}
-      {sub && <p className="text-[11px] text-ink-muted">{sub}</p>}
+  const Seg = ({ items, value, onPick }: { items: [string, string][]; value: string; onPick: (k: any) => void }) => (
+    <div className="inline-flex rounded-lg bg-muted p-0.5">
+      {items.map(([k, l]) => (
+        <button key={k} type="button" onClick={() => onPick(k)}
+          className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${value === k ? "bg-card text-ink-primary shadow-sm" : "text-ink-muted hover:text-ink-primary"}`}>{l}</button>
+      ))}
     </div>
   );
-  const Chips = ({ items, value, onPick }: { items: [string, string][]; value: string; onPick: (k: any) => void }) => (
-    <>{items.map(([k, l]) => (
-      <button key={k} type="button" onClick={() => onPick(k)}
-        className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${value === k ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-ink-secondary hover:bg-muted"}`}>{l}</button>
-    ))}</>
+  const Card = ({ title, sub, tint, className = "", children }: { title: string; sub?: string; tint: string; className?: string; children: React.ReactNode }) => (
+    <div className={`rounded-card bg-card ${tint} tint-soft p-4 sm:p-5 shadow-card ${className}`}>
+      <div className="mb-4 flex items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold text-ink-primary">{title}</h3>
+        {sub && <span className="text-xs text-ink-muted">{sub}</span>}
+      </div>
+      {children}
+    </div>
   );
+  const StageChip = ({ l }: { l: Lead }) => {
+    const b = BUCKETS.find((x) => x.k === bucketOf(l))!;
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
+        <span className="h-2 w-2 rounded-full" style={{ background: STAGE_COLOR[b.k] }} />{b.label}
+      </span>
+    );
+  };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-1 text-xs font-medium text-ink-muted">Company</span>
-        <Chips items={[["ALL", "All"], ...LEAD_COMPANIES.map((c) => [c, c] as [string, string])]} value={company} onPick={setCompany} />
-        <span className="ml-3 mr-1 text-xs font-medium text-ink-muted">Type</span>
-        <Chips items={[["ALL", "PD + PC"], ["PD", "PD"], ["PC", "PC"]]} value={kind} onPick={setKind} />
+    <div className="mx-auto max-w-[1280px] space-y-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <Seg items={[["ALL", "All companies"], ...LEAD_COMPANIES.map((c) => [c, c] as [string, string])]} value={company} onPick={setCompany} />
+        <Seg items={[["ALL", "PD + PC"], ["PD", "PD"], ["PC", "PC"]]} value={kind} onPick={setKind} />
+        <span className="ml-auto text-xs text-ink-muted">{yearLabel} · {leads.length} enquiries · {inrShort(sum(leads))} quoted</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
-        <Tile label={`Enquiries · ${yearLabel}`} n={leads.length} value={sum(leads)} sub="quoted value" />
-        <Tile label="Won" n={won.length} value={wonValue} tone="text-success" sub="PO / order value" />
-        <Tile label="PO pending" n={by.PO_PENDING.length} value={sum(by.PO_PENDING)} tone="text-warning" />
-        <Tile label="In progress" n={by.IN_PROGRESS.length} value={sum(by.IN_PROGRESS)} tone="text-primary" />
-        <Tile label="On hold" n={by.ON_HOLD.length} value={sum(by.ON_HOLD)} />
-        <Tile label="Lost" n={lost.length} value={sum(lost)} tone="text-destructive" />
-        <Tile label="Win rate" n={winRate == null ? "—" : `${winRate}%`} sub="won ÷ (won + lost)" />
-      </div>
+      <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
+        <StatCard title="Enquiries" value={leads.length} subtitle={`${inrShort(sum(leads))} quoted`} icon={Inbox} />
+        <StatCard title="Won" value={won.length} subtitle={`${inrShort(wonValue)} order value`} icon={Trophy} iconBg="bg-success-light" iconColor="text-success" />
+        <StatCard title="PO pending" value={by.PO_PENDING.length} subtitle={`${inrShort(sum(by.PO_PENDING))} waiting for PO`} icon={Hourglass} iconBg="bg-warning-light" iconColor="text-warning" />
+        <StatCard title="Win rate %" value={winRate} subtitle={`${won.length} won · ${lost.length} lost`} icon={Target} iconBg="bg-purple-light" iconColor="text-purple" />
+      </motion.div>
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        {/* pipeline value by stage */}
-        <div className="rounded-xl border border-border bg-card p-3">
-          <p className="mb-2 text-sm font-semibold text-ink-primary">Value by stage</p>
-          <div className="space-y-2">
-            {BUCKETS.map((b) => {
-              const v = sum(by[b.k]);
-              return (
-                <div key={b.k} className="grid grid-cols-[90px_1fr_110px] items-center gap-2 text-xs" title={`${b.label}: ${by[b.k].length} leads · ${inr(v)}`}>
-                  <span className="text-ink-secondary">{b.label} · {by[b.k].length}</span>
-                  <div className="h-3 rounded-r bg-muted/60"><div className="h-3 rounded-r bg-primary" style={{ width: `${(v / maxBucket) * 100}%` }} /></div>
-                  <span className="text-right tabular-nums text-ink-primary">{inr(v)}</span>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+        <Card title={`Enquiries per ${byYear ? "year" : "month"}`} sub={yearLabel} tint="tint-blue" className="lg:col-span-3">
+          <ResponsiveContainer width="100%" height={240}>
+            <AreaChart data={trend} margin={{ top: 10, right: 8, left: 8, bottom: 0 }}>
+              <defs>
+                <linearGradient id="leadsTrend" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="hsl(224,72%,53%)" stopOpacity={0.25} />
+                  <stop offset="95%" stopColor="hsl(224,72%,53%)" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: "hsl(60,3%,41%)" }} />
+              <YAxis hide allowDecimals={false} />
+              <Tooltip cursor={{ stroke: "hsl(224,72%,53%)", strokeOpacity: 0.2 }}
+                contentStyle={{ borderRadius: 12, border: "none", boxShadow: "var(--shadow-md)", fontSize: 12 }}
+                formatter={(v: any, k: any, p: any) => [`${v} enquiries · ${inrShort(p?.payload?.value ?? 0)}`, ""]} separator="" />
+              <Area type="monotone" dataKey="enquiries" stroke="hsl(224,72%,53%)" strokeWidth={2} fill="url(#leadsTrend)"
+                dot={{ r: 3, fill: "hsl(224,72%,53%)", strokeWidth: 0 }} activeDot={{ r: 5 }} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </Card>
+
+        <Card title="Pipeline by stage" sub="quoted value" tint="tint-violet" className="lg:col-span-2">
+          {stageTotal > 0 ? (
+            <div className="flex flex-col items-center gap-4 sm:flex-row lg:flex-col xl:flex-row">
+              <div className="relative h-[170px] w-[170px] shrink-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={stages.filter((x) => x.v > 0)} dataKey="v" nameKey="label" innerRadius={55} outerRadius={78} paddingAngle={3} stroke="none">
+                      {stages.filter((x) => x.v > 0).map((x) => <Cell key={x.k} fill={x.color} />)}
+                    </Pie>
+                    <Tooltip formatter={(v: any, n: any) => [inrShort(Number(v)), n]} contentStyle={{ borderRadius: 12, border: "none", boxShadow: "var(--shadow-md)", fontSize: 12 }} />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="font-heading text-lg font-semibold text-ink-primary">{inrShort(stageTotal)}</span>
+                  <span className="text-[11px] text-ink-muted">{leads.length} leads</span>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+              </div>
+              <ul className="w-full space-y-2.5">
+                {stages.map((x) => (
+                  <li key={x.k} className="flex items-center gap-2 text-sm">
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: x.color }} />
+                    <span className="flex-1 text-ink-secondary">{x.label} <span className="text-ink-muted">· {x.n}</span></span>
+                    <span className="font-medium tabular-nums text-ink-primary">{inrShort(x.v)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : <p className="py-12 text-center text-sm text-ink-muted">No leads here.</p>}
+        </Card>
+      </div>
 
-        {/* enquiries over time */}
-        <div className="rounded-xl border border-border bg-card p-3">
-          <p className="mb-2 text-sm font-semibold text-ink-primary">Enquiries per {byYear ? "year" : "month"} · {yearLabel}</p>
-          <div className="flex h-36 items-end gap-1">
-            {periods.map((p) => (
-              <div key={p.k} className="flex h-full flex-1 flex-col items-center justify-end gap-1" title={`${p.label}: ${p.n} enquiries · ${inr(p.v)}`}>
-                {p.n > 0 && <span className="text-[10px] tabular-nums text-ink-secondary">{p.n}</span>}
-                <div className="w-full max-w-8 rounded-t bg-primary" style={{ height: `${(p.n / maxN) * 100}%`, minHeight: p.n ? 2 : 0 }} />
-                <span className="text-[10px] text-ink-muted">{p.label}</span>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+        <Card title="Salespeople" sub="by quoted value" tint="tint-green" className="lg:col-span-3">
+          {sso.length === 0 ? <p className="py-8 text-center text-sm text-ink-muted">No leads here.</p> : (
+            <div className="space-y-3">
+              {sso.map((r) => (
+                <div key={r.name} className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-light text-xs font-semibold text-primary">{initials(r.name)}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="truncate text-sm font-medium text-ink-primary">{r.name}</p>
+                      <p className="shrink-0 text-sm font-semibold tabular-nums text-ink-primary">{inrShort(r.value)}</p>
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${(r.value / maxSso) * 100}%` }} />
+                    </div>
+                    <p className="mt-1 text-[11px] text-ink-muted">
+                      {r.n} lead{r.n === 1 ? "" : "s"}
+                      {r.won > 0 && <> · <span className="text-success">{r.won} won</span></>}
+                      {r.pending > 0 && <> · <span className="text-warning">{r.pending} PO pending</span></>}
+                      {r.lost > 0 && <> · <span className="text-destructive">{r.lost} lost</span></>}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card title="Expected orders" sub="open leads" tint="tint-amber" className="lg:col-span-2">
+          {expected.length === 0 ? <p className="py-8 text-center text-sm text-ink-muted">No open lead has an expected order date.</p> : (
+            <ul className="divide-y divide-border">
+              {expected.map((l) => {
+                const late = l.expected_order_date! < today;
+                return (
+                  <li key={l.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                    <div className={`flex w-12 shrink-0 flex-col items-center rounded-lg py-1 ${late ? "bg-destructive/10 text-destructive" : "bg-muted text-ink-secondary"}`}
+                      title={late ? "Date has passed" : undefined}>
+                      <span className="text-[10px] font-medium uppercase leading-none">{format(new Date(l.expected_order_date! + "T00:00:00"), "MMM")}</span>
+                      <span className="font-heading text-base font-semibold leading-tight">{format(new Date(l.expected_order_date! + "T00:00:00"), "d")}</span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-ink-primary">{l.name}</p>
+                      <StageChip l={l} />
+                    </div>
+                    <span className="shrink-0 text-sm font-semibold tabular-nums text-ink-primary">{inrShort(leadValue(l))}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      <Card title="Biggest open leads" sub="not won or lost yet" tint="tint-blue">
+        {biggest.length === 0 ? <p className="py-8 text-center text-sm text-ink-muted">No open leads.</p> : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {biggest.map((l) => (
+              <div key={l.id} className="rounded-xl border border-border bg-card p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="min-w-0 truncate font-medium text-ink-primary">{l.name}</p>
+                  <StageChip l={l} />
+                </div>
+                <p className="mt-0.5 truncate text-xs text-ink-muted">{[l.products?.split("\n")[0], l.sso].filter(Boolean).join(" · ") || "—"}</p>
+                <p className="mt-3 font-heading text-xl font-semibold tabular-nums text-ink-primary">{inrShort(leadValue(l))}</p>
               </div>
             ))}
           </div>
-        </div>
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-2">
-        {/* salespeople */}
-        <div className="rounded-xl border border-border bg-card p-3">
-          <p className="mb-2 text-sm font-semibold text-ink-primary">By salesperson (SSO)</p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="text-left text-ink-muted"><tr>
-                <th className="py-1 pr-2">SSO</th><th className="py-1 px-1 text-right">Leads</th><th className="py-1 px-1 text-right">Won</th>
-                <th className="py-1 px-1 text-right">PO pend.</th><th className="py-1 px-1 text-right">Lost</th><th className="py-1 pl-2 text-right">Quoted</th>
-              </tr></thead>
-              <tbody className="divide-y divide-border">
-                {sso.map((r) => (
-                  <tr key={r.name}>
-                    <td className="py-1.5 pr-2 font-medium text-ink-primary">{r.name}</td>
-                    <td className="py-1.5 px-1 text-right tabular-nums">{r.n}</td>
-                    <td className="py-1.5 px-1 text-right tabular-nums text-success">{r.won}</td>
-                    <td className="py-1.5 px-1 text-right tabular-nums text-warning">{r.pending}</td>
-                    <td className="py-1.5 px-1 text-right tabular-nums text-destructive">{r.lost}</td>
-                    <td className="py-1.5 pl-2 text-right tabular-nums">{inr(r.value)}</td>
-                  </tr>
-                ))}
-                {sso.length === 0 && <tr><td colSpan={6} className="py-3 text-center text-ink-muted">No leads</td></tr>}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* expected orders */}
-        <div className="rounded-xl border border-border bg-card p-3">
-          <p className="mb-2 text-sm font-semibold text-ink-primary">Expected orders (open leads)</p>
-          {expected.length === 0 ? <p className="text-xs text-ink-muted">No open lead has an expected order date.</p> : (
-            <ul className="divide-y divide-border text-xs">
-              {expected.map((l) => (
-                <li key={l.id} className="flex items-center gap-2 py-1.5">
-                  <span className={`w-20 shrink-0 tabular-nums ${l.expected_order_date! < today ? "font-semibold text-destructive" : "text-ink-secondary"}`} title={l.expected_order_date! < today ? "Date has passed" : undefined}>{fmtDate(l.expected_order_date)}</span>
-                  <span className="min-w-0 flex-1 truncate font-medium text-ink-primary">{l.name}</span>
-                  <span className="shrink-0 text-ink-muted">{BUCKETS.find((b) => b.k === bucketOf(l))?.label}</span>
-                  <span className="w-24 shrink-0 text-right tabular-nums">{inr(leadValue(l))}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-
-      {/* biggest open */}
-      <div className="rounded-xl border border-border bg-card p-3">
-        <p className="mb-2 text-sm font-semibold text-ink-primary">Biggest open leads</p>
-        {biggest.length === 0 ? <p className="text-xs text-ink-muted">No open leads.</p> : (
-          <ul className="divide-y divide-border text-xs">
-            {biggest.map((l) => (
-              <li key={l.id} className="flex items-center gap-2 py-1.5">
-                <span className="min-w-0 flex-1 truncate"><b className="text-ink-primary">{l.name}</b> <span className="text-ink-muted">· {l.products?.split("\n")[0] ?? ""}</span></span>
-                <span className="shrink-0 text-ink-muted">{l.sso ?? ""}</span>
-                <span className={`shrink-0 ${BUCKETS.find((b) => b.k === bucketOf(l))?.tone}`}>{BUCKETS.find((b) => b.k === bucketOf(l))?.label}</span>
-                <span className="w-28 shrink-0 text-right font-medium tabular-nums">{inr(leadValue(l))}</span>
-              </li>
-            ))}
-          </ul>
         )}
-      </div>
-      <p className="text-[11px] text-ink-muted">Won = converted, completed or has a PO · PO pending = remarks say “waiting for PO” · values use the final quoted value when there is one.</p>
+      </Card>
+      <p className="text-center text-[11px] text-ink-muted">Won = converted, completed or has a PO · PO pending = remarks say “waiting for PO” · values use the final quoted value when there is one</p>
     </div>
   );
 }
