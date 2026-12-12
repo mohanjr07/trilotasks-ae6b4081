@@ -8,7 +8,7 @@ import { useMemo, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { BarChart3, CheckCircle2, Hourglass, Inbox, Target, Trophy, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
+import { BarChart3, CheckCircle2, ChevronRight, Hourglass, Inbox, Target, Trophy, Eye, FileText, FolderKanban, Handshake, History, Loader2, MoreVertical, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
 import { openFileLink } from "@/lib/nativeFiles";
 import { FilePickButtons, PickedFile } from "@/components/FilePick";
 import { supabase } from "@/integrations/supabase/client";
@@ -689,10 +689,86 @@ const inrShort = (v: number) => {
 };
 const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join("").toUpperCase() || "—";
 
+/** Every lead behind a number on the dashboard (a salesperson, a stage …), with all its details. */
+function LeadListDialog({ title, leads, onClose }: { title: string; leads: Lead[]; onClose: () => void }) {
+  const [openId, setOpenId] = useState<string | null>(leads.length === 1 ? leads[0].id : null);
+  const [stage, setStage] = useState<Bucket | "ALL">("ALL");
+  const shown = (stage === "ALL" ? leads : leads.filter((l) => bucketOf(l) === stage)).slice().sort((a, b) => leadValue(b) - leadValue(a));
+  const count = (k: Bucket) => leads.filter((l) => bucketOf(l) === k).length;
+  const total = shown.reduce((t, l) => t + leadValue(l), 0);
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="grid grid-cols-[120px_1fr] gap-2 py-1 text-xs">
+      <dt className="text-ink-muted">{label}</dt><dd className="min-w-0 whitespace-pre-line break-words text-ink-primary">{children}</dd>
+    </div>
+  );
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{leads.length} lead{leads.length === 1 ? "" : "s"} · {inr(leads.reduce((t, l) => t + leadValue(l), 0))} quoted</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-wrap gap-1.5">
+          {([["ALL", `All · ${leads.length}`], ...BUCKETS.filter((b) => count(b.k) > 0).map((b) => [b.k, `${b.label} · ${count(b.k)}`])] as [Bucket | "ALL", string][]).map(([k, l]) => (
+            <button key={k} type="button" onClick={() => setStage(k)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${stage === k ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-ink-secondary hover:bg-muted"}`}>
+              {k !== "ALL" && <span className="h-2 w-2 rounded-full" style={{ background: STAGE_COLOR[k] }} />}{l}
+            </button>
+          ))}
+        </div>
+        {stage !== "ALL" && <p className="text-xs text-ink-muted">{shown.length} shown · {inr(total)}</p>}
+        <div className="divide-y divide-border rounded-xl border border-border">
+          {shown.map((l) => {
+            const b = BUCKETS.find((x) => x.k === bucketOf(l))!;
+            const isOpen = openId === l.id;
+            return (
+              <div key={l.id}>
+                <button type="button" onClick={() => setOpenId(isOpen ? null : l.id)} className="flex w-full items-start gap-3 p-3 text-left hover:bg-muted/40">
+                  <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: STAGE_COLOR[b.k] }} title={b.label} />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-ink-primary">{l.name}{l.location ? <span className="font-normal text-ink-muted"> · {l.location}</span> : null}
+                      <span className="ml-1.5 rounded border border-border bg-muted px-1 text-[10px] font-semibold text-ink-secondary align-middle">{l.sheet}</span>
+                      {l.company && <span className={`ml-1 rounded-full border px-1.5 text-[10px] font-semibold uppercase align-middle ${companyTone(l.company)}`}>{l.company}</span>}
+                    </p>
+                    <p className="truncate text-xs text-ink-muted">{[l.products?.split("\n")[0], b.label, l.remarks].filter(Boolean).join(" · ")}</p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-semibold tabular-nums text-ink-primary">{inr(leadValue(l))}</p>
+                    {l.expected_order_date && <p className="text-[11px] text-ink-muted">exp. {fmtDate(l.expected_order_date)}</p>}
+                  </div>
+                </button>
+                {isOpen && (
+                  <dl className="border-t border-border bg-muted/20 px-4 py-2">
+                    {l.enquiry_date && <Row label="Enquiry date">{fmtDate(l.enquiry_date)}</Row>}
+                    <Row label="Status">{[l.status, l.remarks].filter(Boolean).join(" — ") || "—"}</Row>
+                    {l.products && <Row label="Products">{l.products}</Row>}
+                    {l.sso && <Row label="SSO">{l.sso}</Row>}
+                    {l.reference && <Row label="Reference">{l.reference}</Row>}
+                    <Row label="Quoted value">{inr(l.quoted_value)}</Row>
+                    {l.final_quoted_value != null && <Row label="Final quoted">{inr(l.final_quoted_value)}</Row>}
+                    {l.coverage_pct != null && <Row label="Coverage">{l.coverage_pct}%</Row>}
+                    {l.expected_order_date && <Row label="Expected order">{fmtDate(l.expected_order_date)}</Row>}
+                    {l.po_number && <Row label="PO number">{l.po_number}</Row>}
+                    {l.po_value != null && <Row label="PO value">{inr(l.po_value)}</Row>}
+                    <Row label="Converted">{l.converted ? "Yes" : "No"}</Row>
+                  </dl>
+                )}
+              </div>
+            );
+          })}
+          {shown.length === 0 && <p className="p-6 text-center text-sm text-ink-muted">No leads.</p>}
+        </div>
+        <p className="text-[11px] text-ink-muted">Tap a lead for all its details. To edit, open it from the Enquiries tab.</p>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; yearLabel: string; byYear: boolean }) {
   const [company, setCompany] = useState<string>("ALL");
   const [kind, setKind] = useState<"ALL" | "PD" | "PC">("ALL");
   const leads = all.filter((l) => (company === "ALL" || l.company === company) && (kind === "ALL" || l.sheet === kind));
+  const [drill, setDrill] = useState<{ title: string; leads: Lead[] } | null>(null);   // click a number → its leads
   const sum = (xs: Lead[], f: (l: Lead) => number = leadValue) => xs.reduce((t, l) => t + f(l), 0);
   const by = useMemo(() => {
     const m: Record<Bucket, Lead[]> = { WON: [], PO_PENDING: [], IN_PROGRESS: [], ON_HOLD: [], LOST: [] };
@@ -725,7 +801,7 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
     const m = new Map<string, Lead[]>();
     for (const l of leads) { const k = (l.sso ?? "").trim() || "Not assigned"; m.set(k, [...(m.get(k) ?? []), l]); }
     return [...m.entries()].map(([name, xs]) => ({
-      name, n: xs.length, value: sum(xs),
+      name, leads: xs, n: xs.length, value: sum(xs),
       won: xs.filter((l) => bucketOf(l) === "WON").length,
       pending: xs.filter((l) => bucketOf(l) === "PO_PENDING").length,
       lost: xs.filter((l) => bucketOf(l) === "LOST").length,
@@ -771,7 +847,17 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
         <span className="ml-auto text-xs text-ink-muted">{yearLabel} · {leads.length} enquiries · {inrShort(sum(leads))} quoted</span>
       </div>
 
-      <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
+      <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4 [&>*]:cursor-pointer"
+        onClick={(e) => {
+          const i = Array.from(e.currentTarget.children).findIndex((c) => c.contains(e.target as Node));
+          const pick = [
+            { title: `All enquiries · ${yearLabel}`, leads },
+            { title: "Won", leads: by.WON },
+            { title: "PO pending", leads: by.PO_PENDING },
+            { title: "Won & lost", leads: [...by.WON, ...by.LOST] },
+          ][i];
+          if (pick) setDrill(pick);
+        }}>
         <StatCard title="Enquiries" value={leads.length} subtitle={`${inrShort(sum(leads))} quoted`} icon={Inbox} />
         <StatCard title="Won" value={won.length} subtitle={`${inrShort(wonValue)} order value`} icon={Trophy} iconBg="bg-success-light" iconColor="text-success" />
         <StatCard title="PO pending" value={by.PO_PENDING.length} subtitle={`${inrShort(sum(by.PO_PENDING))} waiting for PO`} icon={Hourglass} iconBg="bg-warning-light" iconColor="text-warning" />
@@ -818,10 +904,13 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
               </div>
               <ul className="w-full space-y-2.5">
                 {stages.map((x) => (
-                  <li key={x.k} className="flex items-center gap-2 text-sm">
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: x.color }} />
-                    <span className="flex-1 text-ink-secondary">{x.label} <span className="text-ink-muted">· {x.n}</span></span>
-                    <span className="font-medium tabular-nums text-ink-primary">{inrShort(x.v)}</span>
+                  <li key={x.k}>
+                    <button type="button" disabled={!x.n} onClick={() => setDrill({ title: x.label, leads: by[x.k] })}
+                      className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-0.5 text-left text-sm hover:bg-muted/60 disabled:cursor-default disabled:hover:bg-transparent">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: x.color }} />
+                      <span className="flex-1 text-ink-secondary">{x.label} <span className="text-ink-muted">· {x.n}</span></span>
+                      <span className="font-medium tabular-nums text-ink-primary">{inrShort(x.v)}</span>
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -835,7 +924,8 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
           {sso.length === 0 ? <p className="py-8 text-center text-sm text-ink-muted">No leads here.</p> : (
             <div className="space-y-3">
               {sso.map((r) => (
-                <div key={r.name} className="flex items-center gap-3">
+                <button type="button" key={r.name} onClick={() => setDrill({ title: `${r.name} — leads`, leads: r.leads })}
+                  className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-muted/50" title="See all their leads">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-light text-xs font-semibold text-primary">{initials(r.name)}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
@@ -852,7 +942,8 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
                       {r.lost > 0 && <> · <span className="text-destructive">{r.lost} lost</span></>}
                     </p>
                   </div>
-                </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
+                </button>
               ))}
             </div>
           )}
@@ -864,7 +955,7 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
               {expected.map((l) => {
                 const late = l.expected_order_date! < today;
                 return (
-                  <li key={l.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                  <li key={l.id} className="-mx-2 flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-muted/50" onClick={() => setDrill({ title: l.name, leads: [l] })}>
                     <div className={`flex w-12 shrink-0 flex-col items-center rounded-lg py-1 ${late ? "bg-destructive/10 text-destructive" : "bg-muted text-ink-secondary"}`}
                       title={late ? "Date has passed" : undefined}>
                       <span className="text-[10px] font-medium uppercase leading-none">{format(new Date(l.expected_order_date! + "T00:00:00"), "MMM")}</span>
@@ -887,7 +978,7 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
         {biggest.length === 0 ? <p className="py-8 text-center text-sm text-ink-muted">No open leads.</p> : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {biggest.map((l) => (
-              <div key={l.id} className="rounded-xl border border-border bg-card p-4">
+              <div key={l.id} className="cursor-pointer rounded-xl border border-border bg-card p-4 transition-shadow hover:shadow-card-hover" onClick={() => setDrill({ title: l.name, leads: [l] })}>
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 truncate font-medium text-ink-primary">{l.name}</p>
                   <StageChip l={l} />
@@ -899,7 +990,8 @@ function LeadsDashboard({ leads: all, yearLabel, byYear }: { leads: Lead[]; year
           </div>
         )}
       </Card>
-      <p className="text-center text-[11px] text-ink-muted">Won = converted, completed or has a PO · PO pending = remarks say “waiting for PO” · values use the final quoted value when there is one</p>
+      {drill && <LeadListDialog title={drill.title} leads={drill.leads} onClose={() => setDrill(null)} />}
+      <p className="text-center text-[11px] text-ink-muted">Click a card, a stage or a salesperson to see those leads · Won = converted, completed or has a PO · PO pending = remarks say “waiting for PO” · values use the final quoted value when there is one</p>
     </div>
   );
 }
