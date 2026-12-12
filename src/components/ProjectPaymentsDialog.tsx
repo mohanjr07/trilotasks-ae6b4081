@@ -185,17 +185,22 @@ async function openFile(path: string) {
   }
 }
 
-function SummaryTiles({ t, big }: { t: ReturnType<typeof totalsOf>; big?: boolean }) {
+function SummaryTiles({ t, big, poBalance }: { t: ReturnType<typeof totalsOf>; big?: boolean; poBalance?: number }) {
+  // "To be paid" = approved but not paid yet + what is still left on the project's Purchase Orders
+  const showDue = poBalance != null;
   return (
-    <div className="grid grid-cols-3 gap-2 text-sm">
-      {[
-        ["Paid", t.paid, "text-success", "tint-green"],
-        ["Approved, to pay", t.toPay, "text-ink-primary", "tint-blue"],
-        ["Waiting approval", t.pending, "text-warning", "tint-amber"],
-      ].map(([label, val, cls, tint]) => (
-        <div key={label as string} className={`rounded-lg bg-card md:border md:border-border tint-solid ${tint} ${big ? "p-3" : "p-2.5"}`}>
+    <div className={`grid gap-2 text-sm ${showDue ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}>
+      {([
+        ["Paid", t.paid, "text-success", "tint-green", ""],
+        ["Approved, to pay", t.toPay, "text-ink-primary", "tint-blue", ""],
+        ["Waiting approval", t.pending, "text-warning", "tint-amber", ""],
+        ...(showDue ? [["To be paid", t.toPay + (poBalance ?? 0), "text-destructive", "tint-red",
+          (poBalance ?? 0) > 0 ? `incl. PO balance ${formatINR(poBalance ?? 0)}` : "nothing left on POs"]] : []),
+      ] as Array<[string, number, string, string, string]>).map(([label, val, cls, tint, sub]) => (
+        <div key={label} className={`rounded-lg bg-card md:border md:border-border tint-solid ${tint} ${big ? "p-3" : "p-2.5"}`}>
           <p className="text-[11px] text-ink-muted">{label}</p>
-          <p className={`font-semibold ${cls}`}>{formatINR(val as number)}</p>
+          <p className={`font-semibold ${cls}`}>{formatINR(val)}</p>
+          {sub && <p className="mt-0.5 text-[10px] leading-tight text-ink-muted">{sub}</p>}
         </div>
       ))}
     </div>
@@ -517,6 +522,18 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
   // a payment mapped to several POs → one line per PO with its part
   const { data: poSplits = [] } = usePaymentPOSplits(open);
   const rowsAll = useMemo(() => expandMultiPOPayments(rows, poSplits, pos, allocs) as Row[], [rows, poSplits, pos, allocs]);
+  /** what is still left to pay on a project's Purchase Orders (its own share of shared POs) */
+  const poBalanceOf = (projectId: string) =>
+    posOfProject(projectId, pos, allocs).filter((po) => po.kind === "vendor").reduce((sum, po) => {
+      const shares = allocs.filter((a) => a.po_id === po.id);
+      if (shares.length > 1) {
+        const share = Number(shares.find((a) => a.project_id === projectId)?.amount ?? 0);
+        const spent = (rowsAll as any[]).filter((r) => r.po_id === po.id && r.project_id === projectId && r.status === "approved")
+          .reduce((t, r) => t + Number(r.amount || 0), 0);
+        return sum + Math.max(0, share - spent);
+      }
+      return sum + Math.max(0, poTotals(po, rowsAll as any).balance);
+    }, 0);
   const projRows = useMemo(() => expandWholePOPayments(rowsAll, pos, allocs) as Row[], [rowsAll, pos, allocs]);
   const noProject = projRows.filter((r) => !r.project_id);
   // every request counts — ones raised without a project are tracked as "No project"
@@ -635,7 +652,7 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
                             <span className="font-heading text-2xl font-bold text-ink-primary">{formatINR(t.spend)}</span>
                             <span className="text-xs text-ink-muted">{t.count} approved payment{t.count === 1 ? "" : "s"}</span>
                           </div>
-                          <SummaryTiles t={t} />
+                          <SummaryTiles t={t} poBalance={p.id !== NO_PROJECT.id ? poBalanceOf(p.id) : undefined} />
                           <SubProjectSplit rows={pr} />
                         </div>
                         {p.id !== NO_PROJECT.id && (["vendor"] as OrderKind[]).map((kind) => {
