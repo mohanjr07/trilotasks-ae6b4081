@@ -522,18 +522,30 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
   // a payment mapped to several POs → one line per PO with its part
   const { data: poSplits = [] } = usePaymentPOSplits(open);
   const rowsAll = useMemo(() => expandMultiPOPayments(rows, poSplits, pos, allocs) as Row[], [rows, poSplits, pos, allocs]);
-  /** what is still left to pay on a project's Purchase Orders (its own share of shared POs) */
-  const poBalanceOf = (projectId: string) =>
-    posOfProject(projectId, pos, allocs).filter((po) => po.kind === "vendor").reduce((sum, po) => {
+  /** a project's Purchase Orders in total: value, paid against them, still to pay (its own share of shared POs) */
+  const poSummaryOf = (projectId: string) =>
+    posOfProject(projectId, pos, allocs).filter((po) => po.kind === "vendor").reduce((acc, po) => {
       const shares = allocs.filter((a) => a.po_id === po.id);
+      const sum = (xs: any[]) => xs.reduce((t, r) => t + Number(r.amount || 0), 0);
+      let value: number, against: any[];
       if (shares.length > 1) {
-        const share = Number(shares.find((a) => a.project_id === projectId)?.amount ?? 0);
-        const spent = (rowsAll as any[]).filter((r) => r.po_id === po.id && r.project_id === projectId && r.status === "approved")
-          .reduce((t, r) => t + Number(r.amount || 0), 0);
-        return sum + Math.max(0, share - spent);
+        value = Number(shares.find((a) => a.project_id === projectId)?.amount ?? 0);
+        against = (rowsAll as any[]).filter((r) => r.po_id === po.id && r.project_id === projectId);
+      } else {
+        value = Number(po.value || 0);
+        against = (rowsAll as any[]).filter((r) => r.po_id === po.id);
       }
-      return sum + Math.max(0, poTotals(po, rowsAll as any).balance);
-    }, 0);
+      const approved = against.filter((r) => r.status === "approved");
+      const paid = sum(approved.filter((r) => r.paid_at));
+      const approvedUnpaid = sum(approved.filter((r) => !r.paid_at));
+      return {
+        count: acc.count + 1,
+        value: acc.value + value,
+        paid: acc.paid + paid,
+        approvedUnpaid: acc.approvedUnpaid + approvedUnpaid,
+        toPay: acc.toPay + Math.max(0, value - paid),
+      };
+    }, { count: 0, value: 0, paid: 0, approvedUnpaid: 0, toPay: 0 });
   const projRows = useMemo(() => expandWholePOPayments(rowsAll, pos, allocs) as Row[], [rowsAll, pos, allocs]);
   const noProject = projRows.filter((r) => !r.project_id);
   // every request counts — ones raised without a project are tracked as "No project"
@@ -652,7 +664,7 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
                             <span className="font-heading text-2xl font-bold text-ink-primary">{formatINR(t.spend)}</span>
                             <span className="text-xs text-ink-muted">{t.count} approved payment{t.count === 1 ? "" : "s"}</span>
                           </div>
-                          <SummaryTiles t={t} poBalance={p.id !== NO_PROJECT.id ? poBalanceOf(p.id) : undefined} />
+                          <SummaryTiles t={t} />
                           <SubProjectSplit rows={pr} />
                         </div>
                         {p.id !== NO_PROJECT.id && (["vendor"] as OrderKind[]).map((kind) => {
@@ -661,6 +673,23 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
                           return (
                             <div key={kind}>
                               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">{KIND_LABEL[kind]}s</p>
+                              {mine.length > 0 && (() => {
+                                const s = poSummaryOf(p.id);
+                                const pct = s.value > 0 ? Math.min(100, Math.round((s.paid / s.value) * 100)) : 0;
+                                return (
+                                  <div className="mb-2 rounded-lg border border-border bg-card p-3">
+                                    <div className="grid grid-cols-3 gap-2 text-sm">
+                                      <div><p className="text-[11px] text-ink-muted">PO value ({s.count})</p><p className="font-semibold text-ink-primary">{formatINR(s.value)}</p></div>
+                                      <div><p className="text-[11px] text-ink-muted">Paid against POs</p><p className="font-semibold text-success">{formatINR(s.paid)}</p></div>
+                                      <div><p className="text-[11px] text-ink-muted">To pay</p><p className="font-semibold text-destructive">{formatINR(s.toPay)}</p></div>
+                                    </div>
+                                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-success" style={{ width: `${pct}%` }} /></div>
+                                    <p className="mt-1 text-[11px] text-ink-muted">
+                                      {pct}% of the PO value paid{s.approvedUnpaid > 0 ? ` · ${formatINR(s.approvedUnpaid)} of the "to pay" is already approved, waiting for payment` : ""}
+                                    </p>
+                                  </div>
+                                );
+                              })()}
                               <POList pos={mine} rows={rowsAll} onOpen={setPoOpen}
                                 onAdd={canMove ? () => setPoEdit({ projectId: p.id, po: null, kind }) : undefined}
                                 addLabel={`Add ${KIND_LABEL[kind].toLowerCase()}`}
