@@ -1133,7 +1133,7 @@ function ProjectFormModal({
               {(["customer", "vendor"] as OrderKind[]).map((kind) => (
                 <div key={kind} className="mb-3">
                   <label className="mb-1.5 block text-sm font-medium text-ink-primary">{KIND_LABEL[kind]}s</label>
-                  <POList compact canDeleteDoc pos={allPOs.filter((p) => p.project_id === project.id && p.kind === kind)} rows={[]}
+                  <POList compact canDeleteDoc canDeletePO pos={allPOs.filter((p) => p.project_id === project.id && p.kind === kind)} rows={[]}
                     onOpen={(po) => { setPoEdit(po); setPoKind(po.kind); setPoOpen(true); }}
                     onAdd={() => { setPoEdit(null); setPoKind(kind); setPoOpen(true); }}
                     addLabel={`Add ${KIND_LABEL[kind].toLowerCase()}`}

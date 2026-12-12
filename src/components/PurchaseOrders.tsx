@@ -103,6 +103,14 @@ export async function deletePODoc(po: Pick<PO, "id" | "doc_path">) {
   await supabase.storage.from(BUCKET).remove([po.doc_path]).catch(() => {});
 }
 
+/** Delete a whole SO / PO. Its payments stay (just unlinked); its splits, shares and invoices go. */
+export async function deletePO(po: Pick<PO, "id">) {
+  const { data, error } = await sb.rpc("delete_purchase_order", { p_id: po.id });
+  if (error) throw new Error(/delete_purchase_order|schema cache|function/i.test(error.message ?? "") && /exist|find|cache/i.test(error.message ?? "") ? "Run TRILO_delete_po.sql in Supabase first" : error.message);
+  const files = ((data ?? []) as string[]).filter(Boolean);
+  if (files.length) await supabase.storage.from(BUCKET).remove(files).catch(() => {});
+}
+
 export type PODraft = { kind: OrderKind; po_number: string; party: string; po_date: string; value: string; taxable: string; notes: string; file: File | null };
 export const emptyPODraft = (kind: OrderKind = "customer"): PODraft =>
   ({ kind, po_number: "", party: "", po_date: format(new Date(), "yyyy-MM-dd"), value: "", taxable: "", notes: "", file: null });
@@ -312,16 +320,35 @@ function Bar({ pct }: { pct: number }) {
 }
 
 /** Cards of SOs or POs; tap one to open its detail. */
-export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty, compact, canDeleteDoc }: {
+export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty, compact, canDeleteDoc, canDeletePO }: {
   pos: PO[]; rows: POPayment[]; projectName?: (id: string) => string; onOpen: (po: PO) => void;
   onAdd?: () => void; addLabel?: string; empty?: string;
   compact?: boolean;   // just number, party and value (no totals)
   canDeleteDoc?: boolean;   // show 🗑 next to the uploaded file
+  canDeletePO?: boolean;    // show "Delete" for the whole order
 }) {
   const { data: allocs = [] } = usePOAllocations();
   const qc = useQueryClient();
   const [gone, setGone] = useState<string[]>([]);   // files just deleted
   const [busy, setBusy] = useState<string | null>(null);
+  const [removed, setRemoved] = useState<string[]>([]);   // orders just deleted
+  const delPO = async (po: PO) => {
+    const n = rows.filter((r) => r.po_id === po.id).length;
+    if (!confirm(`Delete ${KIND_SHORT[po.kind]} ${po.po_number}?${n ? `\n\nIts ${n} payment${n === 1 ? "" : "s"} will NOT be deleted — they just won't be linked to this ${KIND_SHORT[po.kind]} any more.` : ""}\nIts uploaded file and invoices are deleted. This can't be undone.`)) return;
+    setBusy("po:" + po.id);
+    try {
+      await deletePO(po);
+      setRemoved((g) => [...g, po.id]);
+      qc.invalidateQueries({ queryKey: ["purchase-orders"] });
+      qc.invalidateQueries({ queryKey: ["project-expenses"] });
+      qc.invalidateQueries({ queryKey: ["payment-requests"] });
+      toast.success(`${KIND_SHORT[po.kind]} ${po.po_number} deleted`);
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't delete");
+    } finally {
+      setBusy(null);
+    }
+  };
   const delDoc = async (po: PO) => {
     if (!confirm(`Delete the uploaded file "${po.doc_name ?? `${KIND_SHORT[po.kind]} document`}" of ${KIND_SHORT[po.kind]} ${po.po_number}? This can't be undone.`)) return;
     setBusy(po.id);
@@ -344,7 +371,7 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
   });
   return (
     <div className="space-y-2">
-      {pos.map((po) => {
+      {pos.filter((po) => !removed.includes(po.id)).map((po) => {
         const t = poTotals(po, rows);
         const s = KIND_SHORT[po.kind];
         const sharedWith = allocs.filter((a) => a.po_id === po.id).length;
@@ -371,6 +398,12 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
               <span className="ml-auto text-xs text-ink-muted">
                 {compact || po.kind === "customer" ? (po.value != null ? inr(Number(po.value)) : "") : `${t.count} payment${t.count === 1 ? "" : "s"}`}
               </span>
+              {canDeletePO && (
+                <span {...act(() => { if (busy !== "po:" + po.id) delPO(po); })} title={`Delete this ${s}`} aria-label={`Delete this ${s}`}
+                  className="-my-1 rounded p-1 text-ink-muted hover:bg-destructive/10 hover:text-destructive">
+                  {busy === "po:" + po.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                </span>
+              )}
             </div>
             <p className="mt-0.5 truncate text-xs text-ink-muted">
               {[po.party, projectName?.(po.project_id), po.po_date ? format(new Date(po.po_date), "d MMM yyyy") : null].filter(Boolean).join(" · ")}

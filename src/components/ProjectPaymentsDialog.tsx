@@ -8,7 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { usePOAllocations, expandWholePOPayments, posOfProject, usePaymentPOSplits, expandMultiPOPayments } from "@/components/POShares";
 import { usePurchaseOrders, POList, PODetailDialog, POEditDialog, poTotals, KIND_LABEL, KIND_SHORT, type PO, type OrderKind } from "@/components/PurchaseOrders";
 import { format } from "date-fns";
-import { FileText, Receipt, Loader2, IndianRupee, ChevronDown, ChevronRight, Search, Download } from "lucide-react";
+import { FileText, Receipt, Loader2, IndianRupee, ChevronDown, ChevronRight, Search, Download, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { openFileLink, saveFile } from "@/lib/nativeFiles";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -284,6 +284,7 @@ function SubProjectSplit({ rows }: { rows: Row[] }) {
 type MoveTo = {
   projects: Proj[]; busy: string | null; onMove: (id: string, projectId: string | null) => void;
   pos?: PO[]; onLinkPO?: (id: string, poId: string | null) => void;     // admins: link a payment to a purchase order
+  onDelete?: (r: Row) => void;                                            // admins: delete a payment request
 };
 
 function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row[]; names: Record<string, string>; projectName?: (id: string | null) => string; moveTo?: MoveTo; poNumber?: (id?: string | null) => string | null }) {
@@ -407,6 +408,12 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
                   {moveTo && !r._shareOf && (
                     <div className="flex items-center gap-1.5">
                       {moveTo.busy === r.id && <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-muted" />}
+                      {moveTo.onDelete && (
+                        <button type="button" disabled={moveTo.busy === r.id} onClick={() => moveTo.onDelete!(r)} title="Delete this payment request" aria-label="Delete this payment request"
+                          className="rounded-md border border-border p-1.5 text-ink-muted hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <select value={r.project_id ?? ""} disabled={moveTo.busy === r.id} aria-label="Move to project"
                         onChange={(e) => moveTo.onMove(r.id, e.target.value || null)}
                         className={`h-8 max-w-[210px] rounded-md border px-2 text-xs ${r.project_id ? "border-input bg-background text-ink-secondary" : "border-primary/50 bg-accent-light text-primary font-medium"}`}>
@@ -479,7 +486,20 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
     toast.success(poId ? `Linked to PO ${poNumber(poId) ?? ""}` : "Unlinked from the PO");
     qc.invalidateQueries({ queryKey: ["project-expenses"] });
   };
-  const moveTo = canMove ? { projects: sortedProjects, busy: moving, onMove: movePayment, pos, onLinkPO: linkPO } : undefined;
+  const deletePayment = async (r: Row) => {
+    if (!confirm(`Delete the payment request "${r.purpose}" (${formatINR(r.amount)})?\n\nIt is removed from Payments and project expenses, with its bills. This can't be undone.`)) return;
+    setMoving(r.id);
+    const { data, error } = await supabase.from("payment_requests").delete().eq("id", r.id).select("id");
+    setMoving(null);
+    if (error || !data?.length) { toast.error(error?.message ?? "Not allowed to delete this request"); return; }
+    const paths = [r.bill_path, ...(r.extra_bills ?? []).map((b) => b.path), r.receipt_path]
+      .filter((x): x is string => !!x && hasBillFile(x) && !x.startsWith("form-attachments:"));   // a claim's bills stay with its form
+    if (paths.length) await supabase.storage.from("payment-bills").remove(paths).catch(() => {});
+    toast.success("Payment request deleted");
+    qc.invalidateQueries({ queryKey: ["project-expenses"] });
+    qc.invalidateQueries({ queryKey: ["payment-requests"] });
+  };
+  const moveTo = canMove ? { projects: sortedProjects, busy: moving, onMove: movePayment, pos, onLinkPO: linkPO, onDelete: deletePayment } : undefined;
 
   const { data: rows = [], isLoading } = useQuery({
     queryKey: ["project-expenses", poOnly ? "po-only" : "all"],
@@ -690,7 +710,7 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
                                   </div>
                                 );
                               })()}
-                              <POList pos={mine} rows={rowsAll} onOpen={setPoOpen}
+                              <POList pos={mine} rows={rowsAll} onOpen={setPoOpen} canDeleteDoc={canMove} canDeletePO={canMove}
                                 onAdd={canMove ? () => setPoEdit({ projectId: p.id, po: null, kind }) : undefined}
                                 addLabel={`Add ${KIND_LABEL[kind].toLowerCase()}`}
                                 empty={`No ${KIND_LABEL[kind].toLowerCase()}s for this project yet.`} />
