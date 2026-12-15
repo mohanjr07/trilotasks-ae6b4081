@@ -514,9 +514,9 @@ export default function PaymentsPage() {
                       <Input value={editPay.purpose} onChange={(e) => setEditPay({ ...editPay, purpose: e.target.value })} className="mt-1 h-9" />
                     </label>
                     <label className="block text-xs font-medium text-ink-muted">Amount (₹) *
-                      <Input type="number" inputMode="decimal" min={0} step="0.01" value={editPay.amount} disabled={!!selected.paid_at}
+                      <Input type="number" inputMode="decimal" min={0} step="0.01" value={editPay.amount} disabled={!!selected.paid_at && !(isAdmin || isPayer)}
                         onChange={(e) => setEditPay({ ...editPay, amount: e.target.value })} className="mt-1 h-9" />
-                      {selected.paid_at && <span className="mt-1 block text-[11px]">Already paid — the amount can't be changed.</span>}
+                      {selected.paid_at && <span className="mt-1 block text-[11px]">{isAdmin || isPayer ? "Already paid — changing the amount changes the paid figure in Payments and project expenses." : "Already paid — only an admin or Anu can change the amount."}</span>}
                     </label>
                     <div className="text-xs font-medium text-ink-muted">Subproject
                       <Select value={editPay.sub || "__none__"} onValueChange={(v) => setEditPay({ ...editPay, sub: v === "__none__" ? "" : v })}>
