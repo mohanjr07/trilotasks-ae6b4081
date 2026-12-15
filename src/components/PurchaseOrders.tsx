@@ -34,7 +34,9 @@ export type PO = {
   id: string; project_id: string; kind: OrderKind; po_number: string; party: string | null;
   po_date: string | null; value: number | null; taxable_value?: number | null; notes: string | null; doc_path: string | null; doc_name: string | null;
   status: "open" | "closed"; created_at: string;
+  deducted?: number;   // total of its "other deductions" (discounts …) — added by usePurchaseOrders
 };
+export type PODeduction = { id: string; po_id: string; amount: number; comment: string; created_by: string | null; created_at: string };
 /** The payment fields these views need. */
 export type POPayment = {
   id: string; po_id?: string | null; project_id: string | null; amount: number; status: string; purpose: string;
@@ -55,9 +57,14 @@ export function usePurchaseOrders(enabled = true) {
     enabled,
     staleTime: 60_000,
     queryFn: async () => {
-      const { data, error } = await sb.from("purchase_orders").select("*").order("po_date", { ascending: false, nullsFirst: false });
+      const [{ data, error }, ded] = await Promise.all([
+        sb.from("purchase_orders").select("*").order("po_date", { ascending: false, nullsFirst: false }),
+        sb.from("po_deductions").select("po_id, amount"),          // TRILO_po_deductions.sql (ignored if not run yet)
+      ]);
       if (error) return [] as PO[];
-      return (data ?? []) as PO[];
+      const byPO: Record<string, number> = {};
+      for (const d of (ded.data ?? []) as Array<{ po_id: string; amount: number }>) byPO[d.po_id] = (byPO[d.po_id] ?? 0) + Number(d.amount || 0);
+      return ((data ?? []) as PO[]).map((p) => ({ ...p, deducted: byPO[p.id] ?? 0 }));
     },
   });
 }
@@ -68,15 +75,20 @@ export function poTotals(po: PO, rows: POPayment[]) {
   const approved = mine.filter((r) => r.status === "approved");
   const spent = sumOf(approved);
   const value = Number(po.value || 0);
+  const deducted = po.kind === "vendor" ? Number(po.deducted || 0) : 0;   // discounts etc. close the gap without a payment
+  const balance = value - spent - deducted;
   return {
+    deducted,
+    /** fully paid / tallied (with deductions) */
+    tallied: po.kind === "vendor" && value > 0 && Math.abs(balance) <= 1,
     count: mine.length,
     spent,
     paid: sumOf(approved.filter((r) => r.paid_at)),
     toPay: sumOf(approved.filter((r) => !r.paid_at)),
     pending: sumOf(mine.filter((r) => isPending(r.status))),
     value,
-    balance: value - spent,
-    pct: value > 0 ? Math.round((spent / value) * 100) : 0,
+    balance,
+    pct: value > 0 ? Math.round(((spent + deducted) / value) * 100) : 0,
   };
 }
 
@@ -380,7 +392,8 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
             className="w-full rounded-lg border border-border bg-card p-3 text-left transition-colors hover:bg-muted/40">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-heading text-sm font-bold text-ink-primary">{s} {po.po_number}</span>
-              {po.status === "closed" && <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-ink-muted">Closed</span>}
+              {po.status === "closed" && !t.tallied && <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-ink-muted">Closed</span>}
+              {t.tallied && <span className="rounded-full bg-success-light px-2 py-0.5 text-[10px] font-semibold text-success" title="Paid + deductions = PO value">Closed · tallied</span>}
               {sharedWith > 1 && <span className="rounded-full bg-accent-light px-2 py-0.5 text-[10px] font-semibold text-primary">Shared · {sharedWith} projects</span>}
               {po.doc_path && !gone.includes(po.id) && (
                 <span className="inline-flex items-center gap-0.5">
@@ -411,7 +424,7 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
             {!compact && po.kind === "vendor" && (<>
               <div className="mt-2"><Bar pct={t.pct} /></div>
               <div className="mt-1.5 flex flex-wrap justify-between gap-x-3 text-xs">
-                <span className="text-ink-secondary">Paid against it <b className="text-ink-primary">{inr(t.spent)}</b>{t.value ? ` of ${inr(t.value)} (${t.pct}%)` : ""}</span>
+                <span className="text-ink-secondary">Paid against it <b className="text-ink-primary">{inr(t.spent)}</b>{t.deducted ? <> + deductions <b className="text-ink-primary">{inr(t.deducted)}</b></> : null}{t.value ? ` of ${inr(t.value)} (${t.pct}%)` : ""}</span>
                 {t.value > 0 && <span className={t.balance < 0 ? "font-semibold text-destructive" : "text-ink-secondary"}>{t.balance < 0 ? "Over by " : "Balance "}<b>{inr(Math.abs(t.balance))}</b></span>}
               </div>
             </>)}
@@ -431,10 +444,92 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
   );
 }
 
+/** "Other deductions" on a PO: discount, short supply, rate difference … (amount + comment). */
+function PODeductions({ po, list, canEdit, names, balance }: { po: PO; list: PODeduction[] | null; canEdit: boolean; names: Record<string, string>; balance: number }) {
+  const qc = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [amount, setAmount] = useState("");
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const refresh = () => ["purchase-orders", "project-expenses"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const done = () => { qc.invalidateQueries({ queryKey: ["po-deductions", po.id] }); refresh(); };
+  const add = async () => {
+    const a = Number(amount);
+    if (!(a > 0)) { toast.error("Enter the deduction amount"); return; }
+    if (!comment.trim()) { toast.error("Add a comment — why it is deducted"); return; }
+    setBusy(true);
+    const { error } = await sb.from("po_deductions").insert({ po_id: po.id, amount: a, comment: comment.trim() });
+    setBusy(false);
+    if (error) { toast.error(/po_deductions/.test(error.message) && /exist|schema|find/i.test(error.message) ? "Run TRILO_po_deductions.sql in Supabase first" : error.message); return; }
+    setAmount(""); setComment(""); setAdding(false);
+    toast.success("Deduction added");
+    done();
+  };
+  const del = async (d: PODeduction) => {
+    if (!confirm(`Remove the deduction of ${inr(Number(d.amount))} ("${d.comment}")?`)) return;
+    const { error } = await sb.from("po_deductions").delete().eq("id", d.id);
+    if (error) { toast.error(error.message); return; }
+    toast.success("Deduction removed");
+    done();
+  };
+  if (list === null) {
+    return canEdit ? <p className="rounded-lg border border-dashed border-border p-3 text-xs text-ink-muted">Other deductions: run <b>TRILO_po_deductions.sql</b> in Supabase to switch this on.</p> : null;
+  }
+  const total = list.reduce((a, d) => a + Number(d.amount || 0), 0);
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Other deductions ({list.length}){total ? ` · ${inr(total)}` : ""}</p>
+        {canEdit && !adding && (
+          <button type="button" onClick={() => { setAdding(true); if (balance > 0 && !amount) setAmount(String(Math.round(balance * 100) / 100)); }}
+            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"><Plus className="h-3.5 w-3.5" /> Add deduction</button>
+        )}
+      </div>
+      {list.length === 0 && !adding && <p className="text-xs text-ink-muted">None. Use this for a discount, short supply, rate difference … so the PO tallies and closes.</p>}
+      {list.length > 0 && (
+        <ul className="divide-y divide-border">
+          {list.map((d) => (
+            <li key={d.id} className="flex items-start gap-2 py-2 text-sm">
+              <div className="min-w-0 flex-1">
+                <p className="whitespace-pre-wrap break-words text-ink-primary">{d.comment}</p>
+                <p className="text-[11px] text-ink-muted">{[d.created_by ? names[d.created_by] : null, format(new Date(d.created_at), "d MMM yyyy")].filter(Boolean).join(" · ")}</p>
+              </div>
+              <span className="shrink-0 font-semibold tabular-nums text-ink-primary">− {inr(Number(d.amount))}</span>
+              {canEdit && <button type="button" onClick={() => del(d)} className="p-1 text-ink-muted hover:text-destructive" aria-label="Remove deduction"><Trash2 className="h-4 w-4" /></button>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {adding && (
+        <div className="mt-2 space-y-2 rounded-md bg-muted/40 p-2">
+          <div className="flex gap-2">
+            <Input type="number" inputMode="decimal" min={0} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="₹ amount" className="h-9 w-36" />
+            <Input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Comment — e.g. 2% discount, short supply of 4 bearings" className="h-9 flex-1" />
+          </div>
+          <p className="text-[11px] text-ink-muted">Balance now {inr(balance)}{Number(amount) > 0 ? ` → after this ${inr(balance - Number(amount))}` : ""}</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => { setAdding(false); setAmount(""); setComment(""); }} disabled={busy}>Cancel</Button>
+            <Button size="sm" onClick={add} disabled={busy} className="gap-1.5">{busy && <Loader2 className="h-4 w-4 animate-spin" />} Add deduction</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }: {
   po: PO | null; rows: POPayment[]; names: Record<string, string>; projectName?: string; onClose: () => void; onEdit?: () => void;
 }) {
-  const t = po ? poTotals(po, rows) : null;
+  const { data: deductions } = useQuery({
+    queryKey: ["po-deductions", po?.id],
+    enabled: !!po && po.kind === "vendor",
+    queryFn: async () => {
+      const { data, error } = await sb.from("po_deductions").select("*").eq("po_id", po!.id).order("created_at");
+      if (error) return null;            // table not set up yet
+      return (data ?? []) as PODeduction[];
+    },
+  });
+  const t = po ? poTotals(deductions ? { ...po, deducted: deductions.reduce((a, d) => a + Number(d.amount || 0), 0) } : po, rows) : null;
   const isPO = po?.kind === "vendor";
   // admins and Anu can map one payment to several POs
   const { profile } = useAuth() as any;
@@ -499,7 +594,7 @@ export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }
   const tiles: Array<[string, string, string]> = !po || !t ? [] : isPO ? [
     ["PO value", t.value ? inr(t.value) : "—", "text-ink-primary"],
     ["Paid against PO", inr(t.spent), "text-success"],
-    [t.balance < 0 ? "Over by" : "Balance", t.value ? inr(Math.abs(t.balance)) : "—", t.balance < 0 ? "text-destructive" : "text-ink-primary"],
+    [t.tallied ? "Balance · closed ✓" : t.balance < 0 ? "Over by" : "Balance", t.value ? inr(Math.abs(t.balance)) : "—", t.tallied ? "text-success" : t.balance < 0 ? "text-destructive" : "text-ink-primary"],
     ["Waiting approval", inr(t.pending), "text-warning"],
   ] : [
     ["Invoice value (with GST)", t.value ? inr(t.value) : "—", "text-ink-primary"],
@@ -535,10 +630,14 @@ export function PODetailDialog({ po, rows, names, projectName, onClose, onEdit }
               <div>
                 <Bar pct={t.pct} />
                 <p className="mt-1 text-right text-xs text-ink-muted">
-                  {isPO ? `${t.pct}% of the PO used${t.toPay ? ` · ${inr(t.toPay)} approved, not yet paid` : ""}`
+                  {isPO ? `${t.pct}% of the PO used${t.deducted ? ` (incl. ${inr(t.deducted)} deductions)` : ""}${t.toPay ? ` · ${inr(t.toPay)} approved, not yet paid` : ""}`
                         : `Project spend is ${t.pct}% of the SO value (all approved payments of the project)`}
                 </p>
               </div>
+            )}
+
+            {isPO && deductions !== undefined && (
+              <PODeductions po={po} list={deductions} canEdit={canSplit} names={names} balance={t.balance} />
             )}
 
             {isPO && (

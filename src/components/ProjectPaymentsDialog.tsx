@@ -547,13 +547,15 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
     posOfProject(projectId, pos, allocs).filter((po) => po.kind === "vendor").reduce((acc, po) => {
       const shares = allocs.filter((a) => a.po_id === po.id);
       const sum = (xs: any[]) => xs.reduce((t, r) => t + Number(r.amount || 0), 0);
-      let value: number, against: any[];
+      let value: number, against: any[], ded: number;
       if (shares.length > 1) {
         value = Number(shares.find((a) => a.project_id === projectId)?.amount ?? 0);
+        ded = Number(po.value) > 0 ? Number(po.deducted || 0) * (value / Number(po.value)) : 0;   // its share of the deductions
         against = (rowsAll as any[]).filter((r) => r.po_id === po.id && r.project_id === projectId);
       } else {
         value = Number(po.value || 0);
         against = (rowsAll as any[]).filter((r) => r.po_id === po.id);
+        ded = Number(po.deducted || 0);
       }
       const approved = against.filter((r) => r.status === "approved");
       const paid = sum(approved.filter((r) => r.paid_at));
@@ -563,9 +565,10 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
         value: acc.value + value,
         paid: acc.paid + paid,
         approvedUnpaid: acc.approvedUnpaid + approvedUnpaid,
-        toPay: acc.toPay + Math.max(0, value - paid),
+        deducted: acc.deducted + ded,
+        toPay: acc.toPay + Math.max(0, value - paid - ded),
       };
-    }, { count: 0, value: 0, paid: 0, approvedUnpaid: 0, toPay: 0 });
+    }, { count: 0, value: 0, paid: 0, approvedUnpaid: 0, deducted: 0, toPay: 0 });
   const projRows = useMemo(() => expandWholePOPayments(rowsAll, pos, allocs) as Row[], [rowsAll, pos, allocs]);
   const noProject = projRows.filter((r) => !r.project_id);
   // every request counts — ones raised without a project are tracked as "No project"
@@ -695,7 +698,7 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
                               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">{KIND_LABEL[kind]}s</p>
                               {mine.length > 0 && (() => {
                                 const s = poSummaryOf(p.id);
-                                const pct = s.value > 0 ? Math.min(100, Math.round((s.paid / s.value) * 100)) : 0;
+                                const pct = s.value > 0 ? Math.min(100, Math.round(((s.paid + s.deducted) / s.value) * 100)) : 0;
                                 return (
                                   <div className="mb-2 rounded-lg border border-border bg-card p-3">
                                     <div className="grid grid-cols-3 gap-2 text-sm">
@@ -705,7 +708,7 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
                                     </div>
                                     <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-success" style={{ width: `${pct}%` }} /></div>
                                     <p className="mt-1 text-[11px] text-ink-muted">
-                                      {pct}% of the PO value paid{s.approvedUnpaid > 0 ? ` · ${formatINR(s.approvedUnpaid)} of the "to pay" is already approved, waiting for payment` : ""}
+                                      {pct}% of the PO value {s.deducted > 0 ? `paid or deducted (deductions ${formatINR(Math.round(s.deducted * 100) / 100)})` : "paid"}{s.approvedUnpaid > 0 ? ` · ${formatINR(s.approvedUnpaid)} of the "to pay" is already approved, waiting for payment` : ""}
                                     </p>
                                   </div>
                                 );
