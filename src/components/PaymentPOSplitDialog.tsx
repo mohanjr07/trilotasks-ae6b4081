@@ -49,11 +49,12 @@ export default function PaymentPOSplitDialog({ payment, open, onClose, onSaved }
   const save = async (clear = false) => {
     const rows = clear ? [] : lines;
     if (!clear) {
-      if (rows.length < 2) { toast.error("Add at least two POs"); return; }
+      if (rows.length < 1) { toast.error("Add a PO"); return; }
       if (rows.some((l) => !l.po_id)) { toast.error("Pick a PO on every line"); return; }
       if (new Set(rows.map((l) => l.po_id)).size !== rows.length) { toast.error("Each PO can be listed only once"); return; }
-      if (rows.some((l) => !(Number(l.amount) > 0))) { toast.error("Enter the amount for each PO"); return; }
-      if (Math.abs(diff) > 1) { toast.error(`The PO amounts must add up to the payment ${inr(Number(payAmount))}`); return; }
+      if (rows.length > 1 && rows.some((l) => !(Number(l.amount) > 0))) { toast.error("Enter the amount for each PO"); return; }
+      // one PO = the whole payment goes against it
+      if (rows.length > 1 && Math.abs(diff) > 1) { toast.error(`The PO amounts must add up to the payment ${inr(Number(payAmount))}`); return; }
     }
     setSaving(true);
     const { error } = await (supabase as any).rpc("set_payment_po_splits", {
@@ -61,10 +62,11 @@ export default function PaymentPOSplitDialog({ payment, open, onClose, onSaved }
     });
     setSaving(false);
     if (error) {
-      toast.error(/set_payment_po_splits|function|schema cache/i.test(error.message) ? "Run TRILO_payment_multi_po.sql first" : error.message);
+      toast.error(/at least two POs/i.test(error.message) ? "Run TRILO_payment_single_po.sql in Supabase first"
+        : /set_payment_po_splits|function|schema cache/i.test(error.message) ? "Run TRILO_payment_multi_po.sql first" : error.message);
       return;
     }
-    toast.success(clear ? "Split removed" : `Payment mapped to ${rows.length} POs`);
+    toast.success(clear ? "Split removed" : rows.length === 1 ? "Payment linked to the PO" : `Payment mapped to ${rows.length} POs`);
     ["payment-po-splits", "payment-requests", "project-expenses"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
     onSaved?.();
     onClose();
@@ -76,7 +78,7 @@ export default function PaymentPOSplitDialog({ payment, open, onClose, onSaved }
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Split payment across POs</DialogTitle>
-          <DialogDescription>{payment.purpose ? `${payment.purpose} · ` : ""}{inr(Number(payAmount))} — enter how much of it goes to each Purchase Order.</DialogDescription>
+          <DialogDescription>{payment.purpose ? `${payment.purpose} · ` : ""}{inr(Number(payAmount))} — pick one PO for the whole payment, or several POs with how much goes to each.</DialogDescription>
         </DialogHeader>
         <div className="space-y-2">
           {lines.map((l, i) => (
@@ -98,9 +100,10 @@ export default function PaymentPOSplitDialog({ payment, open, onClose, onSaved }
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <button type="button" onClick={() => setLines([...lines, { po_id: "", amount: "" }])}
               className="inline-flex items-center gap-1 font-medium text-primary hover:underline"><Plus className="h-3.5 w-3.5" /> Add PO</button>
+            {lines.length === 1 ? <span className="text-ink-muted">One PO — the whole {inr(Number(payAmount))} goes against it</span> :
             <span className={Math.abs(diff) > 1 ? "font-semibold text-destructive" : "text-ink-muted"}>
               Total {inr(total)} · {Math.abs(diff) > 1 ? (diff > 0 ? `${inr(diff)} left` : `${inr(-diff)} over the payment`) : "matches the payment"}
-            </span>
+            </span>}
           </div>
         </div>
         <div className="flex flex-wrap justify-end gap-2 pt-2">
