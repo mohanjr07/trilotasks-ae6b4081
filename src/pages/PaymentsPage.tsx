@@ -84,6 +84,35 @@ export default function PaymentsPage() {
 
   const [tab, setTab] = useState<"all" | "pending" | "approved" | "rejected" | "topay" | "onhold">("all");
   const [holdNote, setHoldNote] = useState<string | null>(null);   // admin typing the hold reason
+  const [receiptBusy, setReceiptBusy] = useState(false);
+  /** replace (file) or remove (null) the receipt of a paid payment — admins and Anu */
+  const changeReceipt = async (r: PaymentRequest, file: File | null) => {
+    if (!file && !confirm("Remove the payment receipt? You can attach a new one after.")) return;
+    setReceiptBusy(true);
+    try {
+      let path: string | null = null;
+      if (file) {
+        path = `receipts/${r.id}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+        const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, file, { contentType: file.type || undefined, upsert: false });
+        if (upErr) throw upErr;
+      }
+      const { data: old, error } = await (supabase as any).rpc("set_payment_receipt", { p_id: r.id, p_path: path, p_name: file?.name ?? null });
+      if (error) {
+        if (path) await supabase.storage.from(BUCKET).remove([path]).catch(() => {});
+        throw new Error(/set_payment_receipt|schema cache|function/i.test(error.message ?? "") && /exist|find|cache/i.test(error.message ?? "") ? "Run TRILO_payment_receipt_replace.sql in Supabase first" : error.message);
+      }
+      if (old && old !== path && hasBillFile(old)) await supabase.storage.from(BUCKET).remove([old]).catch(() => {});
+      setSelected((s) => (s && s.id === r.id ? ({ ...s, receipt_path: path, receipt_name: file?.name ?? null } as any) : s));
+      qc.invalidateQueries({ queryKey: ["payment-requests"] });
+      qc.invalidateQueries({ queryKey: ["project-expenses"] });
+      qc.invalidateQueries({ queryKey: ["payment-comments", r.id] });
+      toast.success(file ? "Receipt attached" : "Receipt removed");
+    } catch (e: any) {
+      toast.error(e?.message ?? "Couldn't change the receipt");
+    } finally {
+      setReceiptBusy(false);
+    }
+  };
   const [editPay, setEditPay] = useState<{ purpose: string; amount: string; sub: string } | null>(null);   // editing the request
   const canEditPay = (r: { requester_id: string; status: string; paid_at?: string | null }) =>
     isAdmin || isPayer || (r.requester_id === user?.id && (r.status === "pending" || r.status === "pending_verification") && !r.paid_at);
@@ -693,6 +722,22 @@ export default function PaymentsPage() {
                       className={`${dlBtn} border-success/40 bg-success-light text-success hover:opacity-90`}>
                       <Download className="h-4 w-4" /> <span className="hidden sm:inline">Download</span>
                     </button>
+                  </div>
+                )}
+                {(isPayer || isAdmin) && selected.paid_at && !imported(selected) && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <label className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 font-medium text-ink-secondary hover:bg-muted ${receiptBusy ? "pointer-events-none opacity-50" : ""}`}>
+                      {receiptBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />}
+                      {selected.receipt_path ? "Replace receipt" : "Attach payment receipt"}
+                      <input type="file" accept="image/*,.pdf" className="hidden" disabled={receiptBusy}
+                        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) changeReceipt(selected, f); }} />
+                    </label>
+                    {selected.receipt_path && (
+                      <button type="button" disabled={receiptBusy} onClick={() => changeReceipt(selected, null)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-destructive/30 px-2.5 py-1.5 font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50">
+                        <Trash2 className="h-3.5 w-3.5" /> Remove receipt
+                      </button>
+                    )}
                   </div>
                 )}
 
