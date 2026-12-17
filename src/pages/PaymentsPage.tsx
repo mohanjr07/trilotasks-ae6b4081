@@ -48,6 +48,7 @@ type PaymentRequest = {
   held_by?: string | null;
   held_at?: string | null;
   receipt_name?: string | null;
+  original_amount?: number | null;   // set once the amount has adjustments (TRILO_payment_adjustments.sql)
   paid_from?: string | null;      // which account the money went out from
   reviewed_by: string | null;
   reviewed_at: string | null;
@@ -568,7 +569,12 @@ export default function PaymentsPage() {
                 ) : (
                   <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/50 p-3">
                     <span className="text-sm text-ink-secondary">Amount</span>
-                    <span className="ml-auto font-heading text-lg font-bold text-ink-primary">{formatINR(selected.amount)}</span>
+                    <span className="ml-auto text-right">
+                      <span className="block font-heading text-lg font-bold text-ink-primary">{formatINR(selected.amount)}</span>
+                      {selected.original_amount != null && Number(selected.original_amount) !== Number(selected.amount) && (
+                        <span className="block text-[11px] text-ink-muted">adjusted from {formatINR(Number(selected.original_amount))}</span>
+                      )}
+                    </span>
                     {canEditPay(selected as any) && !imported(selected) && (
                       <Button variant="outline" size="sm" className="h-7 gap-1 px-2" title="Edit this request"
                         onClick={() => setEditPay({ purpose: selected.purpose ?? "", amount: String(selected.amount ?? ""), sub: selected.sub_project ?? "" })}>
@@ -576,6 +582,17 @@ export default function PaymentsPage() {
                       </Button>
                     )}
                   </div>
+                )}
+
+                {!editPay && (
+                  <PaymentAdjustments payment={selected} canEdit={isAdmin || isPayer}
+                    onChanged={(amount, original) => {
+                      setSelected((s) => (s && s.id === selected.id ? ({ ...s, amount, original_amount: original } as any) : s));
+                      qc.invalidateQueries({ queryKey: ["payment-requests"] });
+                      qc.invalidateQueries({ queryKey: ["project-expenses"] });
+                      qc.invalidateQueries({ queryKey: ["purchase-orders"] });
+                      qc.invalidateQueries({ queryKey: ["payment-comments", selected.id] });
+                    }} />
                 )}
 
                 {selected.on_hold && (
@@ -1265,5 +1282,116 @@ function SelectedPO({ payment, isAdmin, canSplit = isAdmin, onChanged }: {
       </div>
     )}
     </>
+  );
+}
+
+// ─── Payment adjustments (+ / − with a reason) ─────────────────────────────
+type Adjustment = { id: string; payment_id: string; amount: number; reason: string; created_by: string | null; created_at: string };
+function PaymentAdjustments({ payment, canEdit, onChanged }: {
+  payment: { id: string; amount: number; original_amount?: number | null };
+  canEdit: boolean;
+  onChanged: (amount: number, original: number | null) => void;
+}) {
+  const qc = useQueryClient();
+  const { data: list } = useQuery({
+    queryKey: ["payment-adjustments", payment.id],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any).from("payment_adjustments")
+        .select("*, by:profiles!payment_adjustments_created_by_fkey(full_name)").eq("payment_id", payment.id).order("created_at");
+      if (error) return null;   // not set up yet
+      return (data ?? []) as Array<Adjustment & { by?: { full_name: string | null } | null }>;
+    },
+  });
+  const [adding, setAdding] = useState(false);
+  const [sign, setSign] = useState<1 | -1>(-1);
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const errText = (m: string) => (/add_payment_adjustment|remove_payment_adjustment|schema cache|function/i.test(m) && /exist|find|cache/i.test(m) ? "Run TRILO_payment_adjustments.sql in Supabase first" : m);
+  const after = (newAmount: number, left: number) => {
+    const total = left;
+    onChanged(newAmount, total === 0 ? null : newAmount - total);
+    qc.invalidateQueries({ queryKey: ["payment-adjustments", payment.id] });
+  };
+  const add = async () => {
+    const a = Number(amount);
+    if (!(a > 0)) { toast.error("Enter the amount"); return; }
+    if (!reason.trim()) { toast.error("Give a reason"); return; }
+    setBusy(true);
+    const { data, error } = await (supabase as any).rpc("add_payment_adjustment", { p_id: payment.id, p_amount: sign * a, p_reason: reason.trim() });
+    setBusy(false);
+    if (error) { toast.error(errText(error.message ?? "")); return; }
+    const sumAfter = (list ?? []).reduce((t, x) => t + Number(x.amount), 0) + sign * a;
+    after(Number(data), sumAfter);
+    setAmount(""); setReason(""); setAdding(false);
+    toast.success(`Adjusted — amount now ${formatINR(Number(data))}`);
+  };
+  const remove = async (x: Adjustment) => {
+    if (!confirm(`Remove the adjustment ${x.amount > 0 ? "+" : "−"}${formatINR(Math.abs(Number(x.amount)))} (${x.reason})?`)) return;
+    setBusy(true);
+    const { data, error } = await (supabase as any).rpc("remove_payment_adjustment", { p_adj: x.id });
+    setBusy(false);
+    if (error) { toast.error(errText(error.message ?? "")); return; }
+    const sumAfter = (list ?? []).filter((y) => y.id !== x.id).reduce((t, y) => t + Number(y.amount), 0);
+    after(Number(data), sumAfter);
+    toast.success(`Adjustment removed — amount now ${formatINR(Number(data))}`);
+  };
+
+  if (list === undefined) return null;
+  if (list === null) return canEdit ? <p className="text-[11px] text-ink-muted">Payment adjustments: run <b>TRILO_payment_adjustments.sql</b> in Supabase to switch this on.</p> : null;
+  if (!list.length && !canEdit) return null;
+  const original = payment.original_amount != null ? Number(payment.original_amount) : Number(payment.amount);
+  return (
+    <div className="rounded-lg border border-border p-3 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Adjustments{list.length ? ` (${list.length})` : ""}</p>
+        {canEdit && !adding && (
+          <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+            <Plus className="h-3.5 w-3.5" /> Adjust amount
+          </button>
+        )}
+      </div>
+      {list.length > 0 && (
+        <div className="mt-2 space-y-1.5">
+          <div className="flex justify-between text-xs text-ink-muted"><span>Original amount</span><span className="tabular-nums">{formatINR(original)}</span></div>
+          {list.map((x) => (
+            <div key={x.id} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="break-words text-ink-primary">{x.reason}</p>
+                <p className="text-[11px] text-ink-muted">{[x.by?.full_name, format(new Date(x.created_at), "d MMM yyyy")].filter(Boolean).join(" · ")}</p>
+              </div>
+              <span className={`shrink-0 font-semibold tabular-nums ${Number(x.amount) > 0 ? "text-destructive" : "text-success"}`}>
+                {Number(x.amount) > 0 ? "+" : "−"}{formatINR(Math.abs(Number(x.amount)))}
+              </span>
+              {canEdit && (
+                <button type="button" disabled={busy} onClick={() => remove(x)} className="p-0.5 text-ink-muted hover:text-destructive" aria-label="Remove adjustment">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+          <div className="flex justify-between border-t border-border pt-1.5 font-semibold text-ink-primary"><span>Final amount</span><span className="tabular-nums">{formatINR(Number(payment.amount))}</span></div>
+        </div>
+      )}
+      {adding && (
+        <div className="mt-2 space-y-2 rounded-md bg-muted/40 p-2">
+          <div className="flex gap-2">
+            <div className="inline-flex shrink-0 rounded-md border border-border bg-card p-0.5">
+              {([[-1, "− Less"], [1, "+ More"]] as const).map(([k, l]) => (
+                <button key={k} type="button" onClick={() => setSign(k)}
+                  className={`rounded px-2 py-1 text-xs font-semibold ${sign === k ? (k < 0 ? "bg-success text-white" : "bg-destructive text-white") : "text-ink-muted"}`}>{l}</button>
+              ))}
+            </div>
+            <Input type="number" inputMode="decimal" min={0} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="₹ amount" className="h-9" />
+          </div>
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={sign < 0 ? "Reason — e.g. short supply, vendor refund, discount" : "Reason — e.g. extra loading charges, freight"} className="h-9" />
+          {Number(amount) > 0 && <p className="text-[11px] text-ink-muted">Amount {formatINR(Number(payment.amount))} → <b className="text-ink-primary">{formatINR(Number(payment.amount) + sign * Number(amount))}</b></p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => { setAdding(false); setAmount(""); setReason(""); }} disabled={busy}>Cancel</Button>
+            <Button size="sm" onClick={add} disabled={busy} className="gap-1.5">{busy && <Loader2 className="h-4 w-4 animate-spin" />} Save adjustment</Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

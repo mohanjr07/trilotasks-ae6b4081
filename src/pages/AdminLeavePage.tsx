@@ -4,7 +4,7 @@ import MobileSegments from "@/components/MobileSegments";
 import { motion, AnimatePresence } from "framer-motion";
 import { Search, Filter, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle, Pencil } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format } from "date-fns";
+import { format, formatDistanceToNow } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import AnimatedPage, { staggerContainer, staggerItem } from "@/components/AnimatedPage";
@@ -33,6 +33,8 @@ export default function AdminLeavePage() {
   const [fFrom, setFFrom] = useState("");           // date range (overlaps the leave)
   const [fTo, setFTo] = useState("");
   const [fDur, setFDur] = useState("all");          // full | half | time
+  const [fReq, setFReq] = useState("any");          // requested within: today | 3 | 7 | 30 (days)
+  const [fSort, setFSort] = useState<"leave" | "recent">("leave");   // by leave date, or newest requests first
   const [showFilters, setShowFilters] = useState(false);
   const [reviewReq, setReviewReq] = useState<any>(null);
   const [showAssignLeave, setShowAssignLeave] = useState(false);
@@ -142,8 +144,11 @@ export default function AdminLeavePage() {
   };
   const typeOptions = [...new Set(requests.map(catOf))].sort((a, b) => (CAT_LABEL[a] ?? a).localeCompare(CAT_LABEL[b] ?? b));
   const monthOptions = [...new Set(requests.map((r: any) => String(r.start_date ?? "").slice(0, 7)).filter(Boolean))].sort().reverse();
-  const activeFilters = [fType !== "all", fMonth !== "all", !!fFrom, !!fTo, fDur !== "all"].filter(Boolean).length;
-  const clearFilters = () => { setFType("all"); setFMonth("all"); setFFrom(""); setFTo(""); setFDur("all"); };
+  const activeFilters = [fType !== "all", fMonth !== "all", !!fFrom, !!fTo, fDur !== "all", fReq !== "any", fSort !== "leave"].filter(Boolean).length;
+  const clearFilters = () => { setFType("all"); setFMonth("all"); setFFrom(""); setFTo(""); setFDur("all"); setFReq("any"); setFSort("leave"); };
+  const reqSince = fReq === "any" ? null : fReq === "today"
+    ? new Date(new Date().setHours(0, 0, 0, 0)).getTime()
+    : Date.now() - Number(fReq) * 24 * 3600 * 1000;
   const filtered = requests.filter((r: any) => {
     const isReverted = !!r.reverted_at;
     if (tab === "reverted") {
@@ -159,11 +164,22 @@ export default function AdminLeavePage() {
     if (fFrom && e0 < fFrom) return false;
     if (fTo && s0 > fTo) return false;
     if (fDur !== "all" && durOf(r) !== fDur) return false;
+    if (reqSince != null && !(r.created_at && new Date(r.created_at).getTime() >= reqSince)) return false;
     return true;
   })
-  // month by month: newest leave date first, then newest request
-  .sort((a: any, b: any) => String(b.start_date ?? "").localeCompare(String(a.start_date ?? "")) || String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
-  const monthOf = (r: any) => String(r.start_date ?? "").slice(0, 7);
+  // month by month: newest leave date first, then newest request — or newest requests first
+  .sort((a: any, b: any) => fSort === "recent"
+    ? String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
+    : String(b.start_date ?? "").localeCompare(String(a.start_date ?? "")) || String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
+  // groups: leave month, or the day it was requested
+  const monthOf = (r: any) => (fSort === "recent" ? (r.created_at ? format(new Date(r.created_at), "yyyy-MM-dd") : "") : String(r.start_date ?? "").slice(0, 7));
+  const groupTitle = (r: any) => {
+    if (fSort !== "recent") return r.start_date ? format(new Date(r.start_date + "T00:00:00"), "MMMM yyyy") : "No date";
+    if (!r.created_at) return "No date";
+    const d = new Date(r.created_at), today = new Date(), y = new Date(Date.now() - 864e5);
+    const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+    return `Requested ${same(d, today) ? "today" : same(d, y) ? "yesterday" : format(d, "d MMM yyyy")}`;
+  };
   const monthCount = filtered.reduce((m: Record<string, number>, r: any) => { const k = monthOf(r); m[k] = (m[k] ?? 0) + 1; return m; }, {});
 
   const pending = requests.filter((r: any) => r.status === "pending" && !r.reverted_at).length;
@@ -237,7 +253,28 @@ export default function AdminLeavePage() {
 
       {tab !== "balance" && (showFilters || activeFilters > 0) && (
         <div className="mb-6 rounded-card bg-card p-3 shadow-card sm:p-4">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+            <label className="text-xs font-medium text-ink-muted">Sort by
+              <Select value={fSort} onValueChange={(v) => setFSort(v as "leave" | "recent")}>
+                <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="leave">Leave date</SelectItem>
+                  <SelectItem value="recent">Recent requests first</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="text-xs font-medium text-ink-muted">Requested
+              <Select value={fReq} onValueChange={setFReq}>
+                <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any time</SelectItem>
+                  <SelectItem value="today">Today</SelectItem>
+                  <SelectItem value="3">Last 3 days</SelectItem>
+                  <SelectItem value="7">Last 7 days</SelectItem>
+                  <SelectItem value="30">Last 30 days</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
             <label className="text-xs font-medium text-ink-muted">Leave type
               <Select value={fType} onValueChange={setFType}>
                 <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
@@ -293,9 +330,7 @@ export default function AdminLeavePage() {
           <Fragment key={req.id}>
           {newMonth && (
             <div className="flex items-center gap-2 px-1 pt-4 first:pt-0">
-              <h3 className="font-heading text-sm font-semibold text-ink-primary">
-                {req.start_date ? format(new Date(req.start_date + "T00:00:00"), "MMMM yyyy") : "No date"}
-              </h3>
+              <h3 className="font-heading text-sm font-semibold text-ink-primary">{groupTitle(req)}</h3>
               <span className="rounded-pill bg-muted px-2 py-0.5 text-[11px] font-medium text-ink-muted">{monthCount[monthOf(req)]}</span>
               <div className="h-px flex-1 bg-border" />
             </div>
@@ -320,6 +355,9 @@ export default function AdminLeavePage() {
                 {req.end_date && req.end_date !== req.start_date && `–${format(new Date(req.end_date), "MMM d")}`}
                 {req.start_time && ` · ${rangeLabel(req.start_time, req.end_time, savedNextDay(req))}`}
               </p>
+              {(fSort === "recent" || fReq !== "any") && req.created_at && (
+                <p className="text-[11px] text-ink-muted">Requested {formatDistanceToNow(new Date(req.created_at), { addSuffix: true })} · {format(new Date(req.created_at), "d MMM, h:mm a")}</p>
+              )}
             </div>
             <div className="flex items-center gap-2 w-full sm:w-auto pl-[52px] sm:pl-0">
             <StatusBadge status={displayStatus} />

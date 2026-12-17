@@ -26,6 +26,7 @@ type Row = {
   requester_id: string; verifier_id: string | null; reviewed_by: string | null;
   paid_at: string | null; paid_by: string | null; bill_path: string; receipt_path: string | null; paid_from?: string | null;
   extra_bills?: { path: string; name: string }[] | null;
+  original_amount?: number | null;   // set when the amount was adjusted (+ / −)
   po_id?: string | null;
   po_whole?: boolean | null;   // payment for the whole (shared) PO — split across its projects
   _shareOf?: string;           // a project's share of such a payment (not a real row)
@@ -405,6 +406,11 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
                   <p className={`font-heading text-base font-bold ${r.status === "rejected" ? "text-ink-muted line-through" : "text-ink-primary"}`}>
                     {formatINR(r.amount)}
                   </p>
+                  {r.original_amount != null && Number(r.original_amount) !== Number(r.amount) && (
+                    <p className="-mt-1 text-[11px] text-ink-muted" title="The amount was adjusted — see the payment's details">
+                      adjusted from {formatINR(Number(r.original_amount))} ({Number(r.amount) > Number(r.original_amount) ? "+" : "−"}{formatINR(Math.abs(Number(r.amount) - Number(r.original_amount)))})
+                    </p>
+                  )}
                   {moveTo && !r._shareOf && (
                     <div className="flex items-center gap-1.5">
                       {moveTo.busy === r.id && <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-muted" />}
