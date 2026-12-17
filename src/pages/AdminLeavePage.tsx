@@ -2,7 +2,7 @@ import { Fragment, useState, useEffect } from "react";
 import { endsNextDay, fmtMinutes, nextDate, rangeLabel, rangeMinutes, savedNextDay } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle, Pencil } from "lucide-react";
+import { Search, Filter, CheckCircle2, XCircle, Clock, Calendar as CalendarIcon, X, Plus, RotateCcw, FileSpreadsheet, Trash2, AlertTriangle, Pencil } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { supabase } from "@/integrations/supabase/client";
@@ -27,6 +27,13 @@ export default function AdminLeavePage() {
   const [editLeave, setEditLeave] = useState<any>(null);   // admin: edit a leave
   const [tab, setTab] = useState("all");
   const [search, setSearch] = useState("");
+  // filters
+  const [fType, setFType] = useState("all");        // leave category
+  const [fMonth, setFMonth] = useState("all");      // "yyyy-MM"
+  const [fFrom, setFFrom] = useState("");           // date range (overlaps the leave)
+  const [fTo, setFTo] = useState("");
+  const [fDur, setFDur] = useState("all");          // full | half | time
+  const [showFilters, setShowFilters] = useState(false);
   const [reviewReq, setReviewReq] = useState<any>(null);
   const [showAssignLeave, setShowAssignLeave] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -127,6 +134,16 @@ export default function AdminLeavePage() {
     },
   });
 
+  const catOf = (r: any): string => r.leave_category ?? (r.type === "permission" ? "permission" : r.type === "on_duty" ? "on_duty" : "casual_leave");
+  const durOf = (r: any) => (r.start_time ? "time" : r.is_half_day ? "half" : "full");
+  const CAT_LABEL: Record<string, string> = {
+    casual_leave: "Casual Leave", on_duty: "On Duty", permission: "Permission", work_from_home: "Work From Home",
+    comp_off: "Comp Off", late: "Late", late_half_day: "Late half-day", unauthorised_leave: "Unauthorised Leave",
+  };
+  const typeOptions = [...new Set(requests.map(catOf))].sort((a, b) => (CAT_LABEL[a] ?? a).localeCompare(CAT_LABEL[b] ?? b));
+  const monthOptions = [...new Set(requests.map((r: any) => String(r.start_date ?? "").slice(0, 7)).filter(Boolean))].sort().reverse();
+  const activeFilters = [fType !== "all", fMonth !== "all", !!fFrom, !!fTo, fDur !== "all"].filter(Boolean).length;
+  const clearFilters = () => { setFType("all"); setFMonth("all"); setFFrom(""); setFTo(""); setFDur("all"); };
   const filtered = requests.filter((r: any) => {
     const isReverted = !!r.reverted_at;
     if (tab === "reverted") {
@@ -136,6 +153,12 @@ export default function AdminLeavePage() {
       if (r.status !== tab) return false;
     }
     if (search && !r.employee?.full_name?.toLowerCase().includes(search.toLowerCase())) return false;
+    if (fType !== "all" && catOf(r) !== fType) return false;
+    const s0 = String(r.start_date ?? ""), e0 = String(r.end_date ?? r.start_date ?? "");
+    if (fMonth !== "all" && !(s0.slice(0, 7) <= fMonth && e0.slice(0, 7) >= fMonth)) return false;
+    if (fFrom && e0 < fFrom) return false;
+    if (fTo && s0 > fTo) return false;
+    if (fDur !== "all" && durOf(r) !== fDur) return false;
     return true;
   })
   // month by month: newest leave date first, then newest request
@@ -199,11 +222,64 @@ export default function AdminLeavePage() {
             </button>
           ))}
         </div>
-        <div className="relative w-full sm:w-[220px]">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search employee..." className="pl-9 h-9" />
+        <div className="flex w-full gap-2 sm:w-auto">
+          <div className="relative flex-1 sm:w-[220px] sm:flex-none">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search employee..." className="pl-9 h-9" />
+          </div>
+          {tab !== "balance" && (
+            <Button variant={showFilters || activeFilters ? "default" : "outline"} size="sm" className="h-9 gap-1.5" onClick={() => setShowFilters(!showFilters)}>
+              <Filter className="h-4 w-4" /> Filter{activeFilters ? ` (${activeFilters})` : ""}
+            </Button>
+          )}
         </div>
       </div>
+
+      {tab !== "balance" && (showFilters || activeFilters > 0) && (
+        <div className="mb-6 rounded-card bg-card p-3 shadow-card sm:p-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+            <label className="text-xs font-medium text-ink-muted">Leave type
+              <Select value={fType} onValueChange={setFType}>
+                <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All types</SelectItem>
+                  {typeOptions.map((k) => <SelectItem key={k} value={k}>{CAT_LABEL[k] ?? k}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="text-xs font-medium text-ink-muted">Duration
+              <Select value={fDur} onValueChange={setFDur}>
+                <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any</SelectItem>
+                  <SelectItem value="full">Full day(s)</SelectItem>
+                  <SelectItem value="half">Half day</SelectItem>
+                  <SelectItem value="time">Time (hours)</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="text-xs font-medium text-ink-muted">Month
+              <Select value={fMonth} onValueChange={(v) => { setFMonth(v); if (v !== "all") { setFFrom(""); setFTo(""); } }}>
+                <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  <SelectItem value="all">All months</SelectItem>
+                  {monthOptions.map((m) => <SelectItem key={m} value={m}>{format(new Date(m + "-01T00:00:00"), "MMMM yyyy")}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="text-xs font-medium text-ink-muted">From date
+              <Input type="date" value={fFrom} onChange={(e) => { setFFrom(e.target.value); setFMonth("all"); }} className="mt-1 h-9" />
+            </label>
+            <label className="text-xs font-medium text-ink-muted">To date
+              <Input type="date" value={fTo} min={fFrom || undefined} onChange={(e) => { setFTo(e.target.value); setFMonth("all"); }} className="mt-1 h-9" />
+            </label>
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-2 text-xs text-ink-muted">
+            <span>Showing <b className="text-ink-primary">{filtered.length}</b> of {requests.length}</span>
+            {activeFilters > 0 && <button type="button" onClick={clearFilters} className="font-medium text-primary hover:underline">Clear filters</button>}
+          </div>
+        </div>
+      )}
 
       {tab === "balance" && isStrictAdmin ? (
         <LeaveBalanceTable requests={requests} search={search} />
