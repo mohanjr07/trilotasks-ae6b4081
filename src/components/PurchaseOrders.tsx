@@ -106,6 +106,25 @@ export async function openPODoc(po: Pick<PO, "doc_path">) {
 }
 
 // ── form ─────────────────────────────────────────────────────────────────────
+/** Sort key for an order number: financial year, then the running number.
+ *  "Trilo/Airroll/094/26-27" → year 26, number 94 · "SO MAPL/26-27/368" → 26, 368. */
+function orderKey(n: string): [number, number, string] {
+  const s = (n ?? "").trim();
+  const fy = s.match(/(?:\d{2})?(\d{2})\s*-\s*(\d{2})(?!.*\d{2}\s*-\s*\d{2})/);   // "26-27" or "2026-27" (the last one)
+  const year = fy ? Number(fy[1]) : 0;
+  const rest = fy ? s.replace(fy[0], " ") : s;
+  const nums = rest.match(/\d+/g) ?? [];
+  const serial = nums.length ? Number(nums[nums.length - 1]) : 0;
+  return [year, serial, s.toLowerCase()];
+}
+/** POs / SOs in ascending order of their number (oldest first). */
+export function sortOrders<T extends Pick<PO, "po_number" | "po_date">>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const [ya, sa, ta] = orderKey(a.po_number), [yb, sb, tb] = orderKey(b.po_number);
+    return ya - yb || sa - sb || String(a.po_date ?? "").localeCompare(String(b.po_date ?? "")) || ta.localeCompare(tb, undefined, { numeric: true });
+  });
+}
+
 /** Delete an order's uploaded document (the file and the link to it). */
 export async function deletePODoc(po: Pick<PO, "id" | "doc_path">) {
   if (!po.doc_path) return;
@@ -383,7 +402,7 @@ export function POList({ pos, rows, projectName, onOpen, onAdd, addLabel, empty,
   });
   return (
     <div className="space-y-2">
-      {pos.filter((po) => !removed.includes(po.id)).map((po) => {
+      {sortOrders(pos.filter((po) => !removed.includes(po.id))).map((po) => {
         const t = poTotals(po, rows);
         const s = KIND_SHORT[po.kind];
         const sharedWith = allocs.filter((a) => a.po_id === po.id).length;
