@@ -1,11 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { SUB_PROJECTS, subProjectLabel } from "@/lib/subProjects";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Wallet, Plus, X, Paperclip, FileText, CheckCircle2, XCircle, Clock,
-  ExternalLink, Loader2, Trash2, ShieldCheck, Download, PauseCircle, PlayCircle, Pencil } from "lucide-react";
+  ExternalLink, Loader2, Trash2, ShieldCheck, Download, PauseCircle, PlayCircle, Pencil, CalendarClock } from "lucide-react";
 import PaymentComments from "@/components/PaymentComments";
+import FixedExpensesDialog from "@/components/FixedExpensesDialog";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -48,7 +49,9 @@ type PaymentRequest = {
   held_by?: string | null;
   held_at?: string | null;
   receipt_name?: string | null;
-  original_amount?: number | null;   // set once the amount has adjustments (TRILO_payment_adjustments.sql)
+  original_amount?: number | null;
+  fixed_expense_id?: string | null;   // a month of a fixed expense (security salary, office rent …)
+  fixed_month?: string | null;   // set once the amount has adjustments (TRILO_payment_adjustments.sql)
   paid_from?: string | null;      // which account the money went out from
   reviewed_by: string | null;
   reviewed_at: string | null;
@@ -83,7 +86,9 @@ export default function PaymentsPage() {
   const isPayer = PAYER_EMAILS.includes((profile?.email ?? "").toLowerCase());
   const canSeeAll = isAdmin || isAccountant || isPayer;
 
-  const [tab, setTab] = useState<"all" | "pending" | "approved" | "rejected" | "topay" | "onhold">("all");
+  const [tab, setTab] = useState<"all" | "pending" | "approved" | "rejected" | "topay" | "onhold" | "fixed">("all");
+  const [fixedOpen, setFixedOpen] = useState(false);
+  const [openAfterLoad, setOpenAfterLoad] = useState<string | null>(null);   // a payment just created from Fixed expenses
   const [holdNote, setHoldNote] = useState<string | null>(null);   // admin typing the hold reason
   const [receiptBusy, setReceiptBusy] = useState(false);
   /** replace (file) or remove (null) the receipt of a paid payment — admins and Anu */
@@ -189,7 +194,7 @@ export default function PaymentsPage() {
 
   const filtered = useMemo(
     () => requests
-      .filter((r) => tab === "all" || (tab === "onhold" ? !!r.on_hold : r.status === tab) || (tab === "pending" && r.status === "pending_verification")
+      .filter((r) => tab === "all" || (tab === "fixed" ? !!r.fixed_expense_id : tab === "onhold" ? !!r.on_hold : r.status === tab) || (tab === "pending" && r.status === "pending_verification")
         || (tab === "topay" && r.status === "approved" && !r.paid_at))
       .filter((r) => accountFilter === "all" || (accountFilter === "none" ? !!r.paid_at && !r.paid_from : r.paid_from === accountFilter)),
     [requests, tab, accountFilter]
@@ -348,7 +353,15 @@ export default function PaymentsPage() {
     ...(requests.some((r) => r.on_hold) || isAdmin ? [{ key: "onhold" as const, label: `On hold (${requests.filter((r) => r.on_hold).length})` }] : []),
     ...(isPayer || isAdmin || isAccountant
       ? [{ key: "topay" as const, label: `To pay (${requests.filter((r) => r.status === "approved" && !r.paid_at).length})` }] : []),
+    ...((isPayer || isAdmin) && requests.some((r) => r.fixed_expense_id)
+      ? [{ key: "fixed" as const, label: `Fixed (${requests.filter((r) => r.fixed_expense_id).length})` }] : []),
   ];
+  // open a payment created from Fixed expenses once the list has it
+  useEffect(() => {
+    if (!openAfterLoad) return;
+    const r = requests.find((x) => x.id === openAfterLoad);
+    if (r) { setSelected(r); setOpenAfterLoad(null); setFixedOpen(false); }
+  }, [openAfterLoad, requests]);
 
   return (
     <AnimatedPage>
@@ -359,10 +372,22 @@ export default function PaymentsPage() {
             {canSeeAll ? "Review and track payment requests across the team." : "Request a payment and track its approval."}
           </p>
         </div>
+        <div className="flex shrink-0 gap-2">
+        {(isAdmin || isPayer) && (
+          <Button variant="outline" onClick={() => setFixedOpen(true)} className="gap-2">
+            <CalendarClock className="h-4 w-4" /> Fixed expenses
+          </Button>
+        )}
         <Button onClick={() => setRequestOpen(true)} className="gap-2 shrink-0">
           <Plus className="h-4 w-4" /> Request Payment
         </Button>
+        </div>
       </div>
+      {(isAdmin || isPayer) && (
+        <FixedExpensesDialog open={fixedOpen} onClose={() => setFixedOpen(false)}
+          projects={(projects as Array<{ id: string; name: string }>) ?? []}
+          onOpenPayment={(id) => setOpenAfterLoad(id)} />
+      )}
 
       <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 mb-6">
         <StatCard title="Total Requests" value={stats.total} icon={Wallet} />
@@ -480,6 +505,7 @@ export default function PaymentsPage() {
                     {r.status === "rejected" && r.reviewed_by && (
                       <span className="truncate text-destructive">✗ Rejected by {nameOf(r.reviewed_by) ?? "—"}</span>
                     )}
+                    {r.fixed_expense_id && <span className="shrink-0 rounded-full bg-accent-light px-1.5 py-0.5 text-[10px] font-semibold text-primary">Fixed · monthly</span>}
                     {r.project?.name && <span className="truncate">{r.project.name}{r.sub_project ? ` · ${subProjectLabel(r.sub_project)}` : ""}</span>}
                     {!r.project?.name && r.sub_project && <span className="truncate">{subProjectLabel(r.sub_project)}</span>}
                     <span>{format(new Date(r.created_at), "MMM d, yyyy")}</span>
