@@ -61,6 +61,17 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const [manage, setManage] = useState(false);
   const [newSection, setNewSection] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [quickSection, setQuickSection] = useState<string | null>(null);   // "+ New section" inside the item form
+  const addQuickSection = async () => {
+    const name = (quickSection ?? "").trim();
+    if (!name) return;
+    const { data: row, error } = await sb.from("fixed_expense_sections").insert({ name, sort: sections.length + 1 }).select("id").single();
+    if (error) { toast.error(/duplicate|unique/i.test(error.message) ? "That section already exists" : error.message); return; }
+    setQuickSection(null);
+    setEdit((e) => (e ? { ...e, section_id: row.id } : e));
+    refresh();
+    toast.success(`Section "${name}" added`);
+  };
   const addSection = async () => {
     const name = newSection.trim();
     if (!name) return;
@@ -157,7 +168,22 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                   })}
                   <button type="button" onClick={() => setEdit({ ...edit, section_id: null })}
                     className={`rounded-full border px-3 py-1.5 text-xs font-medium ${!edit.section_id ? "border-primary bg-primary/10 text-primary" : "border-border text-ink-muted hover:bg-muted"}`}>No section</button>
+                  {quickSection === null && (
+                    <button type="button" onClick={() => setQuickSection("")}
+                      className="inline-flex items-center gap-1 rounded-full border border-dashed border-primary/50 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5">
+                      <Plus className="h-3.5 w-3.5" /> New section
+                    </button>
+                  )}
                 </div>
+                {quickSection !== null && (
+                  <div className="mt-2 flex gap-2">
+                    <Input autoFocus value={quickSection} onChange={(e) => setQuickSection(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addQuickSection(); } if (e.key === "Escape") setQuickSection(null); }}
+                      placeholder="Section name — e.g. Electricity" className="h-9" />
+                    <Button size="sm" className="h-9" onClick={addQuickSection} disabled={!quickSection.trim()}>Add</Button>
+                    <Button size="sm" variant="ghost" className="h-9" onClick={() => setQuickSection(null)}>Cancel</Button>
+                  </div>
+                )}
               </div>
             )}
             <label className="block text-xs font-medium text-ink-secondary">Name *
