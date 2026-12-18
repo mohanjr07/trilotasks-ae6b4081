@@ -2,7 +2,7 @@
 // Always loads fresh from the network so every update you push shows up right away.
 // Only if the phone is offline does it fall back to the last saved copy of the app shell.
 const CACHE = "taskflow-shell-v3";
-const ASSETS = "taskflow-assets-v1";   // hashed JS/CSS files never change, so keep them on the phone
+const ASSETS = "taskflow-assets-v2";   // hashed JS/CSS files never change, so keep them on the phone (v2: clears any bad copies)
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/icon-192.png"])).then(() => self.skipWaiting()));
@@ -25,7 +25,9 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.includes("/assets/") && /-[A-Za-z0-9_-]{6,}\.(js|css|woff2?|png|svg|jpg)$/.test(url.pathname)) {
     e.respondWith(
       caches.open(ASSETS).then((c) => c.match(req).then((hit) => hit || fetch(req).then((res) => {
-        if (res.ok) c.put(req, res.clone());
+        // keep only real code/styles/images — never an error page or the site's HTML in place of a file
+        const type = res.headers.get("content-type") || "";
+        if (res.ok && !type.includes("text/html")) c.put(req, res.clone());
         return res;
       })))
     );
