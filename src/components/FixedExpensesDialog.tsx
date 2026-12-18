@@ -85,17 +85,90 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     if (error) { toast.error(/duplicate|unique/i.test(error.message) ? "That section already exists" : error.message); return; }
     setRenaming(null); refresh();
   };
-  const deleteSection = async (x: Section) => {
+  const deleteSection = async (x: Section): Promise<boolean> => {
     const n = items.filter((i) => i.section_id === x.id).length;
-    if (!confirm(`Delete the section "${x.name}"?${n ? `\n\nIts ${n} item${n === 1 ? "" : "s"} stay, under "No section".` : ""}`)) return;
+    if (!confirm(`Delete the section "${x.name}"?${n ? `\n\nIts ${n} item${n === 1 ? "" : "s"} stay, under "No section".` : ""}`)) return false;
     const { error } = await sb.from("fixed_expense_sections").delete().eq("id", x.id);
-    if (error) { toast.error(error.message); return; }
+    if (error) { toast.error(error.message); return false; }
     refresh();
+    return true;
   };
   const payFor = (id: string) => (data?.pays ?? []).find((p) => p.fixed_expense_id === id && p.fixed_month === month);
   const active = items.filter((i) => i.active);
   const monthTotal = active.reduce((t, i) => t + Number(i.amount || 0), 0);
   const done = useMemo(() => active.filter((i) => payFor(i.id)).length, [active, data, month]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── link payments already in Payments (earlier, already-paid months) ──
+  type Cand = { id: string; purpose: string; amount: number; created_at: string; paid_at: string | null; status: string; fixed_expense_id: string | null };
+  const [link, setLink] = useState<Fixed | null>(null);          // picker for one item + the shown month
+  const [linkQ, setLinkQ] = useState("");
+  const [matchOpen, setMatchOpen] = useState(false);              // auto-match earlier months
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const { data: cands = [] } = useQuery({
+    queryKey: ["fixed-candidates"],
+    enabled: open && (!!link || matchOpen),
+    queryFn: async () => {
+      const { data } = await sb.from("payment_requests").select("id, purpose, amount, created_at, paid_at, status, fixed_expense_id")
+        .neq("status", "rejected").order("created_at", { ascending: false }).limit(2000);
+      return (data ?? []) as Cand[];
+    },
+  });
+  const monthOfPay = (c: Cand) => format(new Date(c.paid_at ?? c.created_at), "yyyy-MM-01");
+  const words = (t?: string | null) => (t ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !["the", "and", "for", "charges", "payment", "month"].includes(w));
+  /** how well a payment fits an item: same amount + shared words */
+  const score = (f: Fixed, c: Cand) => {
+    const sameAmt = Math.abs(Number(c.amount) - Number(f.amount)) <= 1;
+    const w = new Set([...words(f.name), ...words(f.payee), ...words(sectionName(f.section_id))]);
+    const hits = words(c.purpose).filter((x) => w.has(x)).length;
+    return (sameAmt ? 10 : 0) + hits * 3;
+  };
+  const linkOne = async (f: Fixed, c: Cand, m: string) => {
+    const { error } = await sb.rpc("link_fixed_payment", { p_payment: c.id, p_fixed: f.id, p_month: m });
+    if (error) throw new Error(/link_fixed_payment|schema cache|function/i.test(error.message) && /exist|find|cache/i.test(error.message) ? "Run TRILO_fixed_link_payments.sql in Supabase first" : error.message);
+  };
+  const unlink = async (paymentId: string) => {
+    if (!confirm("Unlink this payment from the fixed expense? The payment stays in Payments.")) return;
+    const { error } = await sb.rpc("unlink_fixed_payment", { p_payment: paymentId });
+    if (error) { toast.error(error.message); return; }
+    refresh(); qc.invalidateQueries({ queryKey: ["fixed-candidates"] });
+  };
+  // auto-match: for every item, the best unlinked payment in each month that has none yet
+  const suggestions = useMemo(() => {
+    if (!matchOpen) return [] as Array<{ key: string; f: Fixed; c: Cand; month: string }>;
+    const out: Array<{ key: string; f: Fixed; c: Cand; month: string }> = [];
+    const used = new Set<string>();
+    for (const f of items) {
+      const taken = new Set((data?.pays ?? []).filter((p) => p.fixed_expense_id === f.id).map((p) => p.fixed_month));
+      const byMonth = new Map<string, { c: Cand; sc: number }>();
+      for (const c of cands) {
+        if (c.fixed_expense_id || used.has(c.id)) continue;
+        const sc = score(f, c);
+        if (sc < 13) continue;                       // same amount AND at least one matching word
+        const m = monthOfPay(c);
+        if (taken.has(m)) continue;
+        const best = byMonth.get(m);
+        if (!best || sc > best.sc) byMonth.set(m, { c, sc });
+      }
+      for (const [m, { c }] of [...byMonth.entries()].sort((a, b) => b[0].localeCompare(a[0]))) {
+        used.add(c.id);
+        out.push({ key: `${f.id}|${c.id}`, f, c, month: m });
+      }
+    }
+    return out;
+  }, [matchOpen, items, cands, data]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const applyMatches = async () => {
+    const chosen = suggestions.filter((x) => picked[x.key] ?? true);
+    if (!chosen.length) return;
+    setBusy("match");
+    let ok = 0;
+    for (const x of chosen) {
+      try { await linkOne(x.f, x.c, x.month); ok++; } catch (e: any) { toast.error(e.message); break; }
+    }
+    setBusy(null);
+    if (ok) toast.success(`${ok} earlier payment${ok === 1 ? "" : "s"} mapped`);
+    setMatchOpen(false); setPicked({});
+    refresh(); qc.invalidateQueries({ queryKey: ["fixed-candidates"] });
+  };
 
   const refresh = () => { qc.invalidateQueries({ queryKey: ["fixed-expenses"] }); qc.invalidateQueries({ queryKey: ["payment-requests"] }); qc.invalidateQueries({ queryKey: ["project-expenses"] }); };
 
@@ -142,7 +215,66 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
 
         {isLoading ? <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-ink-muted" /></div>
         : data?.missing ? <p className="rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-warning">Run <b>TRILO_fixed_expenses.sql</b> in Supabase to switch this on.</p>
-        : edit ? (
+        : link ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm text-ink-secondary">Link a payment already in Payments to <b className="text-ink-primary">{link.name}</b> for <b className="text-ink-primary">{format(new Date(month), "MMMM yyyy")}</b></p>
+              <Button size="sm" variant="ghost" onClick={() => { setLink(null); setLinkQ(""); }}>Back</Button>
+            </div>
+            <Input autoFocus value={linkQ} onChange={(e) => setLinkQ(e.target.value)} placeholder="Search payments — name, amount…" className="h-9" />
+            <div className="max-h-[50vh] divide-y divide-border overflow-y-auto rounded-xl border border-border">
+              {cands
+                .filter((c) => !c.fixed_expense_id)
+                .filter((c) => !linkQ.trim() || c.purpose.toLowerCase().includes(linkQ.toLowerCase()) || String(c.amount).includes(linkQ.replace(/[,₹\s]/g, "")))
+                .map((c) => ({ c, sc: score(link, c) }))
+                .sort((a, b) => b.sc - a.sc || b.c.created_at.localeCompare(a.c.created_at))
+                .slice(0, 80)
+                .map(({ c, sc }) => (
+                  <button key={c.id} type="button" disabled={busy === c.id}
+                    onClick={async () => { setBusy(c.id); try { await linkOne(link, c, month); toast.success("Linked"); setLink(null); setLinkQ(""); refresh(); qc.invalidateQueries({ queryKey: ["fixed-candidates"] }); } catch (e: any) { toast.error(e.message); } finally { setBusy(null); } }}
+                    className="flex w-full items-center gap-3 p-3 text-left hover:bg-muted/50">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-ink-primary">{c.purpose}{sc >= 10 && <span className="ml-2 rounded-full bg-success/15 px-1.5 text-[10px] font-semibold text-success">same amount</span>}</p>
+                      <p className="text-[11px] text-ink-muted">{format(new Date(c.created_at), "d MMM yyyy")} · {c.paid_at ? `paid ${format(new Date(c.paid_at), "d MMM")}` : c.status.replace("_", " ")}</p>
+                    </div>
+                    <span className="shrink-0 font-semibold tabular-nums text-ink-primary">{inr(Number(c.amount))}</span>
+                    {busy === c.id && <Loader2 className="h-4 w-4 animate-spin text-ink-muted" />}
+                  </button>
+                ))}
+            </div>
+            <p className="text-[11px] text-ink-muted">Best matches first (same amount, similar name). Linking doesn't change the payment — it just counts it as this month's {link.name}.</p>
+          </div>
+        ) : matchOpen ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm text-ink-secondary">Earlier payments that look like your fixed expenses (same amount and a matching name). Untick any that are wrong.</p>
+              <Button size="sm" variant="ghost" onClick={() => { setMatchOpen(false); setPicked({}); }}>Back</Button>
+            </div>
+            {suggestions.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-ink-muted">No matches found. Use <b>Link paid one</b> on an item to pick a payment by hand.</p>
+            ) : (
+              <div className="max-h-[50vh] divide-y divide-border overflow-y-auto rounded-xl border border-border">
+                {suggestions.map((x) => (
+                  <label key={x.key} className="flex cursor-pointer items-center gap-3 p-3 hover:bg-muted/40">
+                    <input type="checkbox" className="h-4 w-4 accent-primary" checked={picked[x.key] ?? true} onChange={(e) => setPicked({ ...picked, [x.key]: e.target.checked })} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-ink-primary">{x.c.purpose}</p>
+                      <p className="text-[11px] text-ink-muted">→ <b>{x.f.name}</b> · {format(new Date(x.month), "MMM yyyy")} · {x.c.paid_at ? `paid ${format(new Date(x.c.paid_at), "d MMM yyyy")}` : x.c.status.replace("_", " ")}</p>
+                    </div>
+                    <span className="shrink-0 font-semibold tabular-nums">{inr(Number(x.c.amount))}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+            {suggestions.length > 0 && (
+              <div className="flex justify-end">
+                <Button onClick={applyMatches} disabled={busy === "match"} className="gap-1.5">
+                  {busy === "match" && <Loader2 className="h-4 w-4 animate-spin" />} Map {suggestions.filter((x) => picked[x.key] ?? true).length} payment(s)
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : edit ? (
           <div className="space-y-3">
             {data?.sectionsMissing ? (
               <div className="grid grid-cols-3 gap-2">
@@ -155,7 +287,41 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
               </div>
             ) : (
               <div>
-                <p className="mb-1 text-xs font-medium text-ink-secondary">Section</p>
+                <div className="mb-1 flex items-center justify-between">
+                  <p className="text-xs font-medium text-ink-secondary">Section</p>
+                  {sections.length > 0 && (
+                    <button type="button" onClick={() => { setManage(!manage); setRenaming(null); }} className="text-xs font-medium text-primary hover:underline">
+                      {manage ? "Done editing sections" : "Edit sections"}
+                    </button>
+                  )}
+                </div>
+                {manage && (
+                  <ul className="mb-2 space-y-1.5 rounded-lg border border-primary/30 bg-primary/5 p-2">
+                    {sections.map((x) => {
+                      const Icon = iconFor(x.name);
+                      return (
+                        <li key={x.id} className="flex items-center gap-2 rounded-md bg-card px-2 py-1">
+                          <Icon className="h-4 w-4 shrink-0 text-primary" />
+                          {renaming?.id === x.id ? (
+                            <>
+                              <Input autoFocus value={renaming.name} onChange={(e) => setRenaming({ ...renaming, name: e.target.value })}
+                                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameSection(); } if (e.key === "Escape") setRenaming(null); }} className="h-8 flex-1" />
+                              <button type="button" onClick={renameSection} className="p-1 text-success" aria-label="Save name"><Check className="h-4 w-4" /></button>
+                              <button type="button" onClick={() => setRenaming(null)} className="p-1 text-ink-muted" aria-label="Cancel"><X className="h-4 w-4" /></button>
+                            </>
+                          ) : (
+                            <>
+                              <span className="flex-1 text-sm text-ink-primary">{x.name}</span>
+                              <button type="button" onClick={() => setRenaming({ id: x.id, name: x.name })} className="p-1 text-ink-muted hover:text-ink-primary" aria-label="Rename section"><Pencil className="h-3.5 w-3.5" /></button>
+                              <button type="button" onClick={async () => { if ((await deleteSection(x)) && edit.section_id === x.id) setEdit({ ...edit, section_id: null }); }}
+                                className="p-1 text-ink-muted hover:text-destructive" aria-label="Delete section"><Trash2 className="h-3.5 w-3.5" /></button>
+                            </>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {sections.map((x) => {
                     const Icon = iconFor(x.name);
@@ -231,6 +397,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
               </div>
               <span className="text-xs text-ink-muted">{done} of {active.length} in Payments · {inr(monthTotal)} a month</span>
               <div className="ml-auto flex gap-2">
+                {items.length > 0 && <Button size="sm" variant="outline" onClick={() => setMatchOpen(true)}>Map earlier payments</Button>}
                 {!data?.sectionsMissing && <Button size="sm" variant="outline" onClick={() => setManage(!manage)}>{manage ? "Done" : "Sections"}</Button>}
                 <Button size="sm" className="gap-1.5" onClick={() => setEdit({ category: "other", section_id: sections[0]?.id ?? null, name: sections[0]?.name ?? "", active: true })}><Plus className="h-4 w-4" /> Add item</Button>
               </div>
@@ -320,15 +487,24 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                       </div>
                       <span className="font-semibold tabular-nums text-ink-primary">{inr(Number(f.amount))}</span>
                       {p ? (
-                        <button type="button" onClick={() => onOpenPayment?.(p.id)}
-                          className={`rounded-full px-2.5 py-1 text-xs font-semibold ${p.paid_at ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
-                          {p.paid_at ? "Paid ✓" : "In Payments · to pay"}
-                        </button>
-                      ) : f.active ? (
-                        <Button size="sm" variant="outline" className="h-8" disabled={busy === f.id} onClick={() => payNow(f)}>
-                          {busy === f.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />} Pay this month
-                        </Button>
-                      ) : null}
+                        <span className="inline-flex items-center gap-0.5">
+                          <button type="button" onClick={() => onOpenPayment?.(p.id)}
+                            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${p.paid_at ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
+                            {p.paid_at ? "Paid ✓" : "In Payments · to pay"}
+                          </button>
+                          <button type="button" onClick={() => unlink(p.id)} title="Unlink this payment from the month" aria-label="Unlink"
+                            className="rounded p-1 text-ink-muted hover:text-destructive"><X className="h-3.5 w-3.5" /></button>
+                        </span>
+                      ) : (
+                        <span className="inline-flex flex-wrap gap-1.5">
+                          {f.active && (
+                            <Button size="sm" variant="outline" className="h-8" disabled={busy === f.id} onClick={() => payNow(f)}>
+                              {busy === f.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />} Pay this month
+                            </Button>
+                          )}
+                          <Button size="sm" variant="ghost" className="h-8 text-xs text-primary" onClick={() => setLink(f)} title="Already paid? Pick that payment from Payments">Link paid one</Button>
+                        </span>
+                      )}
                       <div className="flex">
                         <button type="button" onClick={() => setEdit(f)} className="p-1.5 text-ink-muted hover:text-ink-primary" aria-label="Edit"><Pencil className="h-4 w-4" /></button>
                         <button type="button" onClick={() => del(f)} className="p-1.5 text-ink-muted hover:text-destructive" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>
