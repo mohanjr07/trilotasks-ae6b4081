@@ -260,9 +260,25 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                     <div key={sec.id ?? "none"}>
                       {sec.name && (
                         <div className="mb-1.5 flex items-center gap-2 px-1">
-                          <SecIcon className="h-4 w-4 text-primary" />
-                          <h4 className="text-sm font-semibold text-ink-primary">{sec.name}</h4>
-                          <span className="text-xs text-ink-muted">{list.length} · {inr(secTotal)} a month</span>
+                          <SecIcon className="h-4 w-4 shrink-0 text-primary" />
+                          {sec.id && renaming?.id === sec.id ? (
+                            <>
+                              <Input autoFocus value={renaming.name} onChange={(e) => setRenaming({ ...renaming, name: e.target.value })}
+                                onKeyDown={(e) => { if (e.key === "Enter") renameSection(); if (e.key === "Escape") setRenaming(null); }}
+                                className="h-8 max-w-[240px] text-sm font-semibold" />
+                              <button type="button" onClick={renameSection} className="p-1 text-success" aria-label="Save name"><Check className="h-4 w-4" /></button>
+                              <button type="button" onClick={() => setRenaming(null)} className="p-1 text-ink-muted" aria-label="Cancel"><X className="h-4 w-4" /></button>
+                            </>
+                          ) : (
+                            <>
+                              <h4 className="text-sm font-semibold text-ink-primary">{sec.name}</h4>
+                              {sec.id && (
+                                <button type="button" onClick={() => setRenaming({ id: sec.id!, name: sec.name })} title="Rename this section"
+                                  className="rounded p-1 text-ink-muted hover:bg-muted hover:text-ink-primary" aria-label="Rename section"><Pencil className="h-3.5 w-3.5" /></button>
+                              )}
+                              <span className="text-xs text-ink-muted">{list.length} · {inr(secTotal)} a month</span>
+                            </>
+                          )}
                         </div>
                       )}
                       <div className="divide-y divide-border rounded-xl border border-border">
