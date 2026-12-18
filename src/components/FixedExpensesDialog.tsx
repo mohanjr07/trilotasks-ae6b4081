@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { addMonths, format } from "date-fns";
-import { Building2, CalendarClock, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, ShieldCheck, Trash2, Wallet } from "lucide-react";
+import { Building2, CalendarClock, Check, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, ShieldCheck, Trash2, Wallet, X, Zap, Wifi, Droplets, Car } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -22,9 +22,15 @@ export const FIXED_CATEGORIES = [
   { key: "other", label: "Other fixed expense", icon: Wallet },
 ] as const;
 const ordinal = (n: number) => n + ([11, 12, 13].includes(n % 100) ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th");
-const catOf = (k: string) => FIXED_CATEGORIES.find((c) => c.key === k) ?? FIXED_CATEGORIES[2];
+/** an icon that fits the section's name */
+const iconFor = (name?: string | null) => {
+  const n = (name ?? "").toLowerCase();
+  return /secur|guard|watch/.test(n) ? ShieldCheck : /rent|office|building|lease/.test(n) ? Building2 : /electric|power|eb\b/.test(n) ? Zap
+    : /internet|wifi|broadband|phone|mobile/.test(n) ? Wifi : /water/.test(n) ? Droplets : /vehicle|car|fuel|diesel|petrol/.test(n) ? Car : Wallet;
+};
+type Section = { id: string; name: string; sort: number };
 
-type Fixed = { id: string; name: string; category: string; amount: number; due_day: number | null; payee: string | null; project_id: string | null; notes: string | null; active: boolean };
+type Fixed = { id: string; name: string; category: string; section_id?: string | null; amount: number; due_day: number | null; payee: string | null; project_id: string | null; notes: string | null; active: boolean };
 type MonthPay = { id: string; fixed_expense_id: string; fixed_month: string; status: string; paid_at: string | null; amount: number };
 
 export default function FixedExpensesDialog({ open, onClose, projects, onOpenPayment }: {
@@ -39,15 +45,42 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     queryKey: ["fixed-expenses"],
     enabled: open,
     queryFn: async () => {
-      const [f, p] = await Promise.all([
-        sb.from("fixed_expenses").select("*").order("category").order("name"),
+      const [f, p, sec] = await Promise.all([
+        sb.from("fixed_expenses").select("*").order("name"),
         sb.from("payment_requests").select("id, fixed_expense_id, fixed_month, status, paid_at, amount").not("fixed_expense_id", "is", null),
+        sb.from("fixed_expense_sections").select("*").order("sort").order("name"),
       ]);
-      if (f.error) return { missing: true, items: [] as Fixed[], pays: [] as MonthPay[] };
-      return { missing: false, items: (f.data ?? []) as Fixed[], pays: (p.data ?? []) as MonthPay[] };
+      if (f.error) return { missing: true, sectionsMissing: true, items: [] as Fixed[], pays: [] as MonthPay[], sections: [] as Section[] };
+      return { missing: false, sectionsMissing: !!sec.error, items: (f.data ?? []) as Fixed[], pays: (p.data ?? []) as MonthPay[], sections: (sec.data ?? []) as Section[] };
     },
   });
   const items = data?.items ?? [];
+  const sections = data?.sections ?? [];
+  const sectionName = (id?: string | null) => sections.find((x) => x.id === id)?.name ?? null;
+  // sections manager
+  const [manage, setManage] = useState(false);
+  const [newSection, setNewSection] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const addSection = async () => {
+    const name = newSection.trim();
+    if (!name) return;
+    const { error } = await sb.from("fixed_expense_sections").insert({ name, sort: sections.length + 1 });
+    if (error) { toast.error(/duplicate|unique/i.test(error.message) ? "That section already exists" : error.message); return; }
+    setNewSection(""); refresh(); toast.success(`Section "${name}" added`);
+  };
+  const renameSection = async () => {
+    if (!renaming?.name.trim()) return;
+    const { error } = await sb.from("fixed_expense_sections").update({ name: renaming.name.trim() }).eq("id", renaming.id);
+    if (error) { toast.error(/duplicate|unique/i.test(error.message) ? "That section already exists" : error.message); return; }
+    setRenaming(null); refresh();
+  };
+  const deleteSection = async (x: Section) => {
+    const n = items.filter((i) => i.section_id === x.id).length;
+    if (!confirm(`Delete the section "${x.name}"?${n ? `\n\nIts ${n} item${n === 1 ? "" : "s"} stay, under "No section".` : ""}`)) return;
+    const { error } = await sb.from("fixed_expense_sections").delete().eq("id", x.id);
+    if (error) { toast.error(error.message); return; }
+    refresh();
+  };
   const payFor = (id: string) => (data?.pays ?? []).find((p) => p.fixed_expense_id === id && p.fixed_month === month);
   const active = items.filter((i) => i.active);
   const monthTotal = active.reduce((t, i) => t + Number(i.amount || 0), 0);
@@ -75,6 +108,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     if (!(Number(edit.amount) > 0)) { toast.error("Enter the monthly amount"); return; }
     const row = {
       name: edit.name.trim(), category: edit.category ?? "other", amount: Number(edit.amount),
+      ...(data?.sectionsMissing ? {} : { section_id: edit.section_id || null }),
       due_day: edit.due_day ? Math.min(31, Math.max(1, Number(edit.due_day))) : null,
       payee: edit.payee?.trim() || null, project_id: edit.project_id || null, notes: edit.notes?.trim() || null, active: edit.active ?? true,
     };
@@ -99,14 +133,33 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
         : data?.missing ? <p className="rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-warning">Run <b>TRILO_fixed_expenses.sql</b> in Supabase to switch this on.</p>
         : edit ? (
           <div className="space-y-3">
-            <div className="grid grid-cols-3 gap-2">
-              {FIXED_CATEGORIES.map((c) => (
-                <button key={c.key} type="button" onClick={() => setEdit({ ...edit, category: c.key, name: edit.name || (c.key === "other" ? "" : c.label) })}
-                  className={`flex flex-col items-center gap-1 rounded-lg border p-2 text-xs font-medium ${(edit.category ?? "other") === c.key ? "border-primary bg-primary/10 text-primary" : "border-border text-ink-secondary hover:bg-muted"}`}>
-                  <c.icon className="h-4 w-4" />{c.label}
-                </button>
-              ))}
-            </div>
+            {data?.sectionsMissing ? (
+              <div className="grid grid-cols-3 gap-2">
+                {FIXED_CATEGORIES.map((c) => (
+                  <button key={c.key} type="button" onClick={() => setEdit({ ...edit, category: c.key, name: edit.name || (c.key === "other" ? "" : c.label) })}
+                    className={`flex flex-col items-center gap-1 rounded-lg border p-2 text-xs font-medium ${(edit.category ?? "other") === c.key ? "border-primary bg-primary/10 text-primary" : "border-border text-ink-secondary hover:bg-muted"}`}>
+                    <c.icon className="h-4 w-4" />{c.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div>
+                <p className="mb-1 text-xs font-medium text-ink-secondary">Section</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {sections.map((x) => {
+                    const Icon = iconFor(x.name);
+                    return (
+                      <button key={x.id} type="button" onClick={() => setEdit({ ...edit, section_id: x.id, name: edit.name || x.name })}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${edit.section_id === x.id ? "border-primary bg-primary/10 text-primary" : "border-border text-ink-secondary hover:bg-muted"}`}>
+                        <Icon className="h-3.5 w-3.5" />{x.name}
+                      </button>
+                    );
+                  })}
+                  <button type="button" onClick={() => setEdit({ ...edit, section_id: null })}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-medium ${!edit.section_id ? "border-primary bg-primary/10 text-primary" : "border-border text-ink-muted hover:bg-muted"}`}>No section</button>
+                </div>
+              </div>
+            )}
             <label className="block text-xs font-medium text-ink-secondary">Name *
               <Input value={edit.name ?? ""} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="e.g. Office rent – Chennai" className="mt-1 h-9" />
             </label>
@@ -151,15 +204,70 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                 <button type="button" className="p-2 text-ink-muted hover:text-ink-primary" onClick={() => setMonth(format(addMonths(new Date(month), 1), "yyyy-MM-01"))} aria-label="Next month"><ChevronRight className="h-4 w-4" /></button>
               </div>
               <span className="text-xs text-ink-muted">{done} of {active.length} in Payments · {inr(monthTotal)} a month</span>
-              <Button size="sm" className="ml-auto gap-1.5" onClick={() => setEdit({ category: "security_salary", name: "Security salary", active: true })}><Plus className="h-4 w-4" /> Add</Button>
+              <div className="ml-auto flex gap-2">
+                {!data?.sectionsMissing && <Button size="sm" variant="outline" onClick={() => setManage(!manage)}>{manage ? "Done" : "Sections"}</Button>}
+                <Button size="sm" className="gap-1.5" onClick={() => setEdit({ category: "other", section_id: sections[0]?.id ?? null, name: sections[0]?.name ?? "", active: true })}><Plus className="h-4 w-4" /> Add item</Button>
+              </div>
             </div>
+            {data?.sectionsMissing && <p className="text-[11px] text-ink-muted">To add your own sections, run <b>TRILO_fixed_expense_sections.sql</b> in Supabase.</p>}
+
+            {manage && !data?.sectionsMissing && (
+              <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">Sections</p>
+                <ul className="space-y-1.5">
+                  {sections.map((x) => {
+                    const Icon = iconFor(x.name);
+                    const n = items.filter((i) => i.section_id === x.id).length;
+                    return (
+                      <li key={x.id} className="flex items-center gap-2 rounded-lg bg-card px-2 py-1.5">
+                        <Icon className="h-4 w-4 shrink-0 text-primary" />
+                        {renaming?.id === x.id ? (
+                          <>
+                            <Input autoFocus value={renaming.name} onChange={(e) => setRenaming({ ...renaming, name: e.target.value })}
+                              onKeyDown={(e) => { if (e.key === "Enter") renameSection(); if (e.key === "Escape") setRenaming(null); }} className="h-8 flex-1" />
+                            <button type="button" onClick={renameSection} className="p-1 text-success" aria-label="Save"><Check className="h-4 w-4" /></button>
+                            <button type="button" onClick={() => setRenaming(null)} className="p-1 text-ink-muted" aria-label="Cancel"><X className="h-4 w-4" /></button>
+                          </>
+                        ) : (
+                          <>
+                            <span className="flex-1 text-sm text-ink-primary">{x.name} <span className="text-xs text-ink-muted">· {n} item{n === 1 ? "" : "s"}</span></span>
+                            <button type="button" onClick={() => setRenaming({ id: x.id, name: x.name })} className="p-1 text-ink-muted hover:text-ink-primary" aria-label="Rename"><Pencil className="h-3.5 w-3.5" /></button>
+                            <button type="button" onClick={() => deleteSection(x)} className="p-1 text-ink-muted hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></button>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="mt-2 flex gap-2">
+                  <Input value={newSection} onChange={(e) => setNewSection(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addSection(); }}
+                    placeholder="New section — e.g. Electricity, Internet, Housekeeping" className="h-9" />
+                  <Button size="sm" className="h-9" onClick={addSection} disabled={!newSection.trim()}><Plus className="mr-1 h-4 w-4" /> Add section</Button>
+                </div>
+              </div>
+            )}
 
             {items.length === 0 ? (
               <p className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-ink-muted">No fixed expenses yet. Add Security salary and Office rent to start.</p>
             ) : (
-              <div className="divide-y divide-border rounded-xl border border-border">
-                {items.map((f) => {
-                  const c = catOf(f.category);
+              <div className="space-y-4">
+                {[...sections.map((x) => ({ id: x.id as string | null, name: x.name })), { id: null as string | null, name: data?.sectionsMissing ? "" : "No section" }].map((sec) => {
+                  const list = data?.sectionsMissing ? items : items.filter((f) => (f.section_id ?? null) === sec.id);
+                  if (!list.length || (data?.sectionsMissing && sec.id !== null)) return null;
+                  const SecIcon = iconFor(sec.name);
+                  const secTotal = list.filter((f) => f.active).reduce((t, f) => t + Number(f.amount || 0), 0);
+                  return (
+                    <div key={sec.id ?? "none"}>
+                      {sec.name && (
+                        <div className="mb-1.5 flex items-center gap-2 px-1">
+                          <SecIcon className="h-4 w-4 text-primary" />
+                          <h4 className="text-sm font-semibold text-ink-primary">{sec.name}</h4>
+                          <span className="text-xs text-ink-muted">{list.length} · {inr(secTotal)} a month</span>
+                        </div>
+                      )}
+                      <div className="divide-y divide-border rounded-xl border border-border">
+                        {list.map((f) => {
+                          const c = { label: sectionName(f.section_id) ?? FIXED_CATEGORIES.find((x) => x.key === f.category)?.label ?? "", icon: iconFor(sectionName(f.section_id) ?? f.category) };
                   const p = payFor(f.id);
                   return (
                     <div key={f.id} className={`flex flex-wrap items-center gap-3 p-3 ${f.active ? "" : "opacity-60"}`}>
@@ -182,6 +290,10 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                       <div className="flex">
                         <button type="button" onClick={() => setEdit(f)} className="p-1.5 text-ink-muted hover:text-ink-primary" aria-label="Edit"><Pencil className="h-4 w-4" /></button>
                         <button type="button" onClick={() => del(f)} className="p-1.5 text-ink-muted hover:text-destructive" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>
+                      </div>
+                    </div>
+                  );
+                        })}
                       </div>
                     </div>
                   );
