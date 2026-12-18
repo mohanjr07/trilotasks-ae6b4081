@@ -6,7 +6,7 @@ import { CalendarDays,
   Plus, X, ChevronDown, ChevronRight, FolderKanban,
   MoreVertical, Pencil, Trash2, UserPlus, GripVertical, Check,
   CheckSquare, ArrowLeft, IndianRupee, ReceiptText, FileStack,
-  FolderOpen, Handshake, Lock, CheckCircle2, TrendingUp,
+  FolderOpen, Handshake, Lock, CheckCircle2, TrendingUp, HandCoins
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -18,7 +18,7 @@ import PriorityBadge from "@/components/PriorityBadge";
 import StatusBadge from "@/components/StatusBadge";
 import TaskDetailModal from "@/components/TaskDetailModal";
 import ProjectExpensesDialog, { EXPENSE_VIEWER_EMAILS } from "@/components/ProjectPaymentsDialog";
-import SalesOrdersDialog from "@/components/SalesOrderTracker";
+import SalesOrdersDialog, { useSOEntries, soTotals } from "@/components/SalesOrderTracker";
 import { posOfProject, usePOAllocations } from "@/components/POShares";
 import ProjectMeetingsDialog from "@/components/ProjectMeetings";
 import ProjectDocumentsDialog from "@/components/ProjectDocuments";
@@ -63,7 +63,8 @@ const PROJECT_EDITOR_EMAILS = ["anu@triloautomation.com", "anuvenkatachalam14@gm
 
 /** Project profit (Sales Orders − expenses): admins and these people only. */
 const PROFIT_VIEWER_EMAILS = ["anu@triloautomation.com", "anuvenkatachalam14@gmail.com"];
-type Profit = { so: number; spent: number; profit: number; pct: number | null };
+type Profit = { so: number; spent: number; profit: number; pct: number | null;
+  billed?: number; received?: number; balanceBilling?: number; balancePayment?: number; hasSO?: boolean };
 const inrShort = (n: number) => (n < 0 ? "−" : "") + "₹" + Math.round(Math.abs(n)).toLocaleString("en-IN");
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
@@ -131,16 +132,28 @@ export default function ProjectsPage() {
       return out;
     },
   });
+  // Sales Order billing / payments received (SO tracker) → balance billing & balance payment per project
+  const { data: soEntries = [] } = useSOEntries(canSeeProfit);
   const profitByProject = useMemo(() => {
-    const so: Record<string, number> = {};
-    for (const o of allOrders) if (o.kind === "customer" && o.project_id) so[o.project_id] = (so[o.project_id] ?? 0) + Number(o.value || 0);
+    const so: Record<string, number> = {}, billed: Record<string, number> = {}, recv: Record<string, number> = {};
+    for (const o of allOrders) {
+      if (o.kind !== "customer" || !o.project_id) continue;
+      const t = soTotals(o, soEntries as any);
+      so[o.project_id] = (so[o.project_id] ?? 0) + t.value;
+      billed[o.project_id] = (billed[o.project_id] ?? 0) + t.billed;
+      recv[o.project_id] = (recv[o.project_id] ?? 0) + t.received;
+    }
     const out: Record<string, Profit> = {};
     for (const id of new Set([...Object.keys(so), ...Object.keys(spendByProject)])) {
       const v = so[id] ?? 0, sp = (spendByProject as Record<string, number>)[id] ?? 0;
-      out[id] = { so: v, spent: sp, profit: v - sp, pct: v > 0 ? Math.round(((v - sp) / v) * 1000) / 10 : null };
+      out[id] = {
+        so: v, spent: sp, profit: v - sp, pct: v > 0 ? Math.round(((v - sp) / v) * 1000) / 10 : null,
+        hasSO: v > 0, billed: billed[id] ?? 0, received: recv[id] ?? 0,
+        balanceBilling: v - (billed[id] ?? 0), balancePayment: v - (recv[id] ?? 0),
+      };
     }
     return out;
-  }, [allOrders, spendByProject]);
+  }, [allOrders, spendByProject, soEntries]);
   const { data: projects = [], isLoading } = useQuery<Project[]>({
     queryKey: ["projects"],
     queryFn: async () => {
@@ -475,6 +488,18 @@ function ProjectCard({
               <span title={`Sales Orders ${inrShort(profit.so)} − Expenses ${inrShort(profit.spent)}`}
                 className={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-xs font-semibold ${profit.profit >= 0 ? "border-success/40 bg-success/10 text-success" : "border-destructive/40 bg-destructive/10 text-destructive"}`}>
                 <TrendingUp className="h-3 w-3" /> {profit.profit >= 0 ? "Profit" : "Loss"} {inrShort(profit.profit)}{profit.pct != null ? ` · ${profit.pct}%` : ""}
+              </span>
+            )}
+            {profit?.hasSO && (
+              <span title={`Sales Order ${inrShort(profit.so)} − invoiced ${inrShort(profit.billed ?? 0)}`}
+                className={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-xs font-semibold ${(profit.balanceBilling ?? 0) > 1 ? "border-primary/30 bg-primary/5 text-primary" : "border-success/40 bg-success/10 text-success"}`}>
+                <ReceiptText className="h-3 w-3" /> {(profit.balanceBilling ?? 0) > 1 ? `To bill ${inrShort(profit.balanceBilling ?? 0)}` : "Fully billed"}
+              </span>
+            )}
+            {profit?.hasSO && (
+              <span title={`Sales Order ${inrShort(profit.so)} − received ${inrShort(profit.received ?? 0)}`}
+                className={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-xs font-semibold ${(profit.balancePayment ?? 0) > 1 ? "border-warning/40 bg-warning/10 text-warning" : "border-success/40 bg-success/10 text-success"}`}>
+                <HandCoins className="h-3 w-3" /> {(profit.balancePayment ?? 0) > 1 ? `To receive ${inrShort(profit.balancePayment ?? 0)}` : "Fully received"}
               </span>
             )}
             {showNames && canSetNumber && !project.project_number && (
