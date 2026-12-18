@@ -133,7 +133,8 @@ export default function ProjectsPage() {
     },
   });
   // Sales Order billing / payments received (SO tracker) → balance billing & balance payment per project
-  const { data: soEntries = [] } = useSOEntries(canSeeProfit);
+  const { data: soData } = useSOEntries(canSeeProfit);
+  const soEntries = soData?.list ?? [];   // { list, missing }
   const profitByProject = useMemo(() => {
     const so: Record<string, number> = {}, billed: Record<string, number> = {}, recv: Record<string, number> = {};
     for (const o of allOrders) {
@@ -153,7 +154,7 @@ export default function ProjectsPage() {
       };
     }
     return out;
-  }, [allOrders, spendByProject, soEntries]);
+  }, [allOrders, spendByProject, soData]);
   const { data: projects = [], isLoading } = useQuery<Project[]>({
     queryKey: ["projects"],
     queryFn: async () => {
