@@ -47,6 +47,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const [edit, setEdit] = useState<Partial<Fixed> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [view, setView] = useState<"month" | "year">("month");
+  const [allSlipMonths, setAllSlipMonths] = useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ["fixed-expenses"],
@@ -60,8 +61,8 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
       ]);
       const slipTotals: Record<string, { total: number; slips: number }> = {};
       for (const r of (ps.data ?? []) as Array<{ pay_month: string; total: number; slips: number }>) slipTotals[String(r.pay_month).slice(0, 7) + "-01"] = { total: Number(r.total || 0), slips: Number(r.slips || 0) };
-      if (f.error) return { missing: true, sectionsMissing: true, items: [] as Fixed[], pays: [] as MonthPay[], sections: [] as Section[], slipTotals };
-      return { missing: false, sectionsMissing: !!sec.error, items: (f.data ?? []) as Fixed[], pays: (p.data ?? []) as MonthPay[], sections: (sec.data ?? []) as Section[], slipTotals };
+      if (f.error) return { missing: true, sectionsMissing: true, items: [] as Fixed[], pays: [] as MonthPay[], sections: [] as Section[], slipTotals, slipsMissing: true };
+      return { missing: false, slipsMissing: !!ps.error, sectionsMissing: !!sec.error, items: (f.data ?? []) as Fixed[], pays: (p.data ?? []) as MonthPay[], sections: (sec.data ?? []) as Section[], slipTotals };
     },
   });
   const items = data?.items ?? [];
@@ -237,6 +238,45 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     toast.success(edit.id ? "Saved" : "Fixed expense added");
     setEdit(null);
     refresh();
+  };
+
+  /** salary month on month, straight from the Payslips page, with what was paid for each month */
+  const SlipMonths = ({ f }: { f: Fixed }) => {
+    const months = Object.entries(data?.slipTotals ?? {}).sort((a, b) => b[0].localeCompare(a[0]));
+    if (!months.length) return <p className="basis-full pl-12 text-xs text-ink-muted">No payslips yet — add them on the Payslips page and the month's total shows here.</p>;
+    const shown = allSlipMonths ? months : months.slice(0, 6);
+    const tot = months.reduce((t, [, v]) => t + v.total, 0);
+    return (
+      <div className="basis-full pl-12">
+        <div className="overflow-hidden rounded-lg border border-border">
+          <div className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 bg-muted/50 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+            <span>Month</span><span className="text-right">Payslips</span><span className="text-right">Total salary</span><span className="text-right">Payment</span>
+          </div>
+          {shown.map(([m, v]) => {
+            const p = payFor(f, m);
+            return (
+              <button key={m} type="button" onClick={() => setMonth(m)} title="Open this month"
+                className={`grid w-full grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 border-t border-border px-3 py-1.5 text-left text-sm hover:bg-muted/40 ${m === month ? "bg-primary/5" : ""}`}>
+                <span className="font-medium text-ink-primary">{format(new Date(m + "T00:00:00"), "MMMM yyyy")}</span>
+                <span className="text-right tabular-nums text-ink-muted">{v.slips}</span>
+                <span className="text-right font-semibold tabular-nums text-ink-primary">{inr(v.total)}</span>
+                <span className={`justify-self-end rounded-full px-2 py-0.5 text-[11px] font-semibold ${p ? (p.paid_at ? "bg-success/15 text-success" : "bg-warning/15 text-warning") : "bg-muted text-ink-muted"}`}>
+                  {p ? (p.paid_at ? `Paid ${inr(Number(p.amount))}` : "To pay") : "Not in Payments"}
+                </span>
+              </button>
+            );
+          })}
+          <div className="flex items-center justify-between border-t border-border bg-muted/30 px-3 py-1.5 text-xs">
+            {months.length > 6 ? (
+              <button type="button" onClick={() => setAllSlipMonths(!allSlipMonths)} className="font-medium text-primary hover:underline">
+                {allSlipMonths ? "Show last 6 months" : `Show all ${months.length} months`}
+              </button>
+            ) : <span />}
+            <span className="text-ink-muted">All months: <b className="text-ink-primary">{inr(tot)}</b></span>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -463,6 +503,9 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
               </div>
             </div>
             {data?.sectionsMissing && <p className="text-[11px] text-ink-muted">To add your own sections, run <b>TRILO_fixed_expense_sections.sql</b> in Supabase.</p>}
+            {!data?.sectionsMissing && (data?.slipsMissing || !items.some((i) => i.source === "payslips")) && (
+              <p className="rounded-lg border border-warning/40 bg-warning-light p-2.5 text-xs text-warning">To show the month-by-month salary from Payslips under <b>Salary</b>, run <b>TRILO_fixed_salary_payslips.sql</b> in Supabase.</p>
+            )}
 
             {manage && !data?.sectionsMissing && (
               <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
@@ -614,6 +657,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                         <button type="button" onClick={() => setEdit(f)} className="p-1.5 text-ink-muted hover:text-ink-primary" aria-label="Edit"><Pencil className="h-4 w-4" /></button>
                         <button type="button" onClick={() => del(f)} className="p-1.5 text-ink-muted hover:text-destructive" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>
                       </div>
+                      {isSlips(f) && <SlipMonths f={f} />}
                     </div>
                   );
                         })}

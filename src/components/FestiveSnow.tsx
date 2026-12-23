@@ -239,7 +239,8 @@ export function FestiveSnow() {
       b.r = Math.min(70, 6 + Math.sqrt(b.snow ?? 0) * 0.8);
       b.x = Math.max(b.r, Math.min(w - b.r, x)); b.y = h - b.r; b.lastX = x;     // keep the whole ball on screen
     };
-    const free = (el: EventTarget | null) => !(el instanceof Element && el.closest(INTERACTIVE));
+    // not on buttons/links/fields, and not while a pop-up window is open
+    const free = (el: EventTarget | null) => !(el instanceof Element && el.closest(INTERACTIVE)) && !document.querySelector("[role=dialog], [role=alertdialog]");
     /** a placed ball (snowman part) under the pointer → [stack index, ball index] */
     const placedAt = (x: number, y: number): [number, number] | null => {
       for (let k = stacks.length - 1; k >= 0; k--) {
@@ -336,11 +337,11 @@ export function FestiveSnow() {
   if (off || !isFestive()) return null;
   return (
     <>
-      <canvas ref={ref} aria-hidden className="pointer-events-none fixed inset-0 z-[60]" style={{ touchAction: "none" }} />
+      <canvas ref={ref} aria-hidden className="pointer-events-none fixed inset-0 z-[45]" style={{ touchAction: "none" }} />
       {/* clean the snow: the snow cleaner runs across and takes the snow away */}
       <button type="button" onClick={() => window.dispatchEvent(new Event("taskflow-snow-clean"))}
         title="Clean the snow" aria-label="Clean the snow"
-        className="fixed right-4 bottom-28 md:right-6 md:bottom-12 z-[61] flex h-12 w-12 items-center justify-center rounded-full border border-border bg-card text-sky-600 shadow-lg transition-transform hover:scale-105 active:scale-95 dark:text-sky-300">
+        className="fixed right-4 bottom-28 md:right-6 md:bottom-12 z-[46] flex h-12 w-12 items-center justify-center rounded-full border border-border bg-card text-sky-600 shadow-lg transition-transform hover:scale-105 active:scale-95 dark:text-sky-300">
         <Shovel className="h-6 w-6" />
       </button>
     </>
