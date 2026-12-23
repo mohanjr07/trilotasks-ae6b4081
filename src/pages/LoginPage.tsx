@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { festiveLogo } from "@/lib/festive";
 import { Download } from "lucide-react";
 import { isNativeApp } from "@/lib/platform";
 import { ANDROID_APK_URL } from "@/components/InstallAppBanner";
@@ -291,7 +292,7 @@ export default function LoginPage() {
               transition={{ duration: 25, repeat: Infinity, ease: "linear" }}
             />
             <motion.img
-              src={`${import.meta.env.BASE_URL}logo.png`}
+              src={`${import.meta.env.BASE_URL}${festiveLogo("logo.png")}`}
               alt="Trilo Automation"
               className="h-60 object-contain mb-4 mx-auto"
               initial={{ scale: 0.8, opacity: 0 }}

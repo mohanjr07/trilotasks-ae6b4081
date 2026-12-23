@@ -4,6 +4,8 @@ import { initPush } from "@/lib/push";
 import { Outlet, useLocation, useNavigate, Link } from "react-router-dom";
 import InstallAppBanner from "@/components/InstallAppBanner";
 import FormDraftKeeper from "@/components/FormDraftKeeper";
+import { FestiveSnow, SnowToggle } from "@/components/FestiveSnow";
+import { festiveLogo } from "@/lib/festive";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard, CheckSquare, Users, Calendar, BarChart3,
@@ -141,8 +143,8 @@ function ThemeLogo({ className }: { className: string }) {
   const base = import.meta.env.BASE_URL;
   return (
     <>
-      <img src={`${base}logo-light-ui.png`} alt="Trilo Automation" className={cn(className, "object-contain block dark:hidden")} fetchPriority="high" decoding="async" />
-      <img src={`${base}logo-dark-ui.png`} alt="Trilo Automation" className={cn(className, "object-contain hidden dark:block")} fetchPriority="high" decoding="async" />
+      <img src={`${base}${festiveLogo("logo-light-ui.png")}`} alt="Trilo Automation" className={cn(className, "object-contain block dark:hidden")} fetchPriority="high" decoding="async" />
+      <img src={`${base}${festiveLogo("logo-dark-ui.png")}`} alt="Trilo Automation" className={cn(className, "object-contain hidden dark:block")} fetchPriority="high" decoding="async" />
     </>
   );
 }
@@ -412,6 +414,7 @@ export default function AppLayout() {
             {nav.find((n) => n.path === location.pathname)?.label ?? ""}
           </h1>
           <div className="flex-1" />
+          <SnowToggle />
           <ThemeToggle />
           <NotificationBell />
           <Link to="/profile" className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-muted transition-colors" aria-label="My profile">
@@ -420,6 +423,7 @@ export default function AppLayout() {
         </header>
         )}
         <FormDraftKeeper userId={authUser?.id ?? profile?.id} />
+        <FestiveSnow />
         <main className={cn("flex-1 px-4 pt-2 pb-32 md:px-8 md:py-8 mx-auto w-full", location.pathname.startsWith("/leads") ? "max-w-none" : "max-w-[1280px]")}>
           <InstallAppBanner />
           <AnnouncementPopup />
