@@ -19,7 +19,7 @@ import StatusBadge from "@/components/StatusBadge";
 import TaskDetailModal from "@/components/TaskDetailModal";
 import ProjectExpensesDialog, { EXPENSE_VIEWER_EMAILS } from "@/components/ProjectPaymentsDialog";
 import SalesOrdersDialog, { useSOEntries, soTotals } from "@/components/SalesOrderTracker";
-import { posOfProject, usePOAllocations } from "@/components/POShares";
+import { posOfProject, usePOAllocations, usePaymentPOSplits } from "@/components/POShares";
 import ProjectMeetingsDialog from "@/components/ProjectMeetings";
 import ProjectDocumentsDialog from "@/components/ProjectDocuments";
 import { PODraftFields, emptyPODraft, savePO, usePurchaseOrders, POList, POEditDialog, KIND_LABEL, type PODraft, type PO, type OrderKind } from "@/components/PurchaseOrders";
@@ -133,6 +133,42 @@ export default function ProjectsPage() {
     },
   });
   // Sales Order billing / payments received (SO tracker) → balance billing & balance payment per project
+  // PO balance pending = vendor PO value − deductions − approved payments against it (each project's share of shared POs)
+  const { data: poSplits = [] } = usePaymentPOSplits(canSeeProfit);
+  const { data: poSpent = {} } = useQuery({
+    queryKey: ["po-spent"],
+    enabled: canSeeProfit,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const byPO: Record<string, number> = {};
+      const approved: Record<string, true> = {};
+      for (let off = 0; ; off += 1000) {
+        const { data, error } = await (supabase as any).from("payment_requests").select("id, po_id, amount")
+          .eq("status", "approved").range(off, off + 999);
+        if (error) break;
+        for (const r of data ?? []) { approved[r.id] = true; if (r.po_id) byPO[r.po_id] = (byPO[r.po_id] ?? 0) + Number(r.amount || 0); }
+        if (!data || data.length < 1000) break;
+      }
+      return { byPO, approved };
+    },
+  });
+  const poBalanceByProject = useMemo(() => {
+    const spent: Record<string, number> = { ...((poSpent as any).byPO ?? {}) };
+    const ok = (poSpent as any).approved ?? {};
+    for (const sp of poSplits as Array<{ payment_id: string; po_id: string; amount: number }>) if (ok[sp.payment_id]) spent[sp.po_id] = (spent[sp.po_id] ?? 0) + Number(sp.amount || 0);
+    const out: Record<string, number> = {};
+    for (const po of allOrders) {
+      if (po.kind !== "vendor" || !(Number(po.value) > 0)) continue;
+      const value = Number(po.value);
+      const bal = Math.max(0, value - Number(po.deducted || 0) - (spent[po.id] ?? 0));
+      if (bal <= 1) continue;
+      const shares = (poAllocs as Array<{ po_id: string; project_id: string; amount: number }>).filter((a) => a.po_id === po.id);
+      if (shares.length > 1) for (const a of shares) out[a.project_id] = (out[a.project_id] ?? 0) + bal * (Number(a.amount || 0) / value);
+      else if (po.project_id) out[po.project_id] = (out[po.project_id] ?? 0) + bal;
+    }
+    return out;
+  }, [allOrders, poAllocs, poSplits, poSpent]);
+  const poBalanceTotal = Object.values(poBalanceByProject).reduce((t, v) => t + v, 0);
   const { data: soData } = useSOEntries(canSeeProfit);
   const soEntries = soData?.list ?? [];   // { list, missing }
   const profitByProject = useMemo(() => {
@@ -219,7 +255,9 @@ export default function ProjectsPage() {
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-heading text-2xl sm:text-[28px] font-bold text-ink-primary">Projects</h1>
-          <p className="text-sm text-ink-muted">{projects.length} project{projects.length !== 1 ? "s" : ""}</p>
+          <p className="text-sm text-ink-muted">{projects.length} project{projects.length !== 1 ? "s" : ""}
+            {canSeeProfit && poBalanceTotal > 1 && <> · <span className="font-medium text-warning" title="All Purchase Orders: PO value − deductions − approved payments">PO balance pending {inrShort(poBalanceTotal)}</span></>}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 max-sm:[&>button]:min-w-[40%]">
           <Button variant="outline" onClick={() => navigate("/project-forms")} className="h-10 flex-1 gap-2 rounded-full sm:flex-none sm:rounded-md">
@@ -300,6 +338,7 @@ export default function ProjectsPage() {
                 projectMembers={projectMembers}
                 projectPOs={posOfProject(project.id, allOrders, poAllocs).filter((o) => o.kind === "vendor")}
                 profit={canSeeProfit ? profitByProject[project.id] : undefined}
+                poBalance={canSeeProfit ? poBalanceByProject[project.id] : undefined}
                 allProfiles={allProfiles}
                 isAdmin={isAdmin}
                 canEdit={canEditProjects}
@@ -343,7 +382,7 @@ export default function ProjectsPage() {
 
 // ─── Project Card ─────────────────────────────────────────────────────────────
 function ProjectCard({
-  project, projectTeams, projectMembers, projectPOs = [], allProfiles, profit,
+  project, projectTeams, projectMembers, projectPOs = [], allProfiles, profit, poBalance,
   isAdmin, canEdit = false, canConvert = false, canSetNumber = false, showNames = false, isExpanded, currentUserId, onToggle, onEdit, onDelete,
 }: {
   canEdit?: boolean;
@@ -353,6 +392,7 @@ function ProjectCard({
   project: Project;
   projectPOs?: PO[];
   profit?: Profit;                 // admins + Anu only
+  poBalance?: number;              // vendor POs still to pay (admins + Anu)
   projectTeams: ProjectTeam[];
   projectMembers: ProjectMember[];
   allProfiles: Profile[];
@@ -489,6 +529,12 @@ function ProjectCard({
               <span title={`Sales Orders ${inrShort(profit.so)} − Expenses ${inrShort(profit.spent)}`}
                 className={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-xs font-semibold ${profit.profit >= 0 ? "border-success/40 bg-success/10 text-success" : "border-destructive/40 bg-destructive/10 text-destructive"}`}>
                 <TrendingUp className="h-3 w-3" /> {profit.profit >= 0 ? "Profit" : "Loss"} {inrShort(profit.profit)}{profit.pct != null ? ` · ${profit.pct}%` : ""}
+              </span>
+            )}
+            {poBalance != null && poBalance > 1 && (
+              <span title="Purchase Orders: PO value − deductions − approved payments (this project's share of shared POs)"
+                className="inline-flex items-center gap-1 rounded-pill border border-destructive/30 bg-destructive/5 px-2 py-0.5 text-xs font-semibold text-destructive">
+                <IndianRupee className="h-3 w-3" /> PO to pay {inrShort(poBalance)}
               </span>
             )}
             {profit?.hasSO && (
