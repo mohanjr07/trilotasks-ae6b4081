@@ -13,6 +13,8 @@ type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase:
 type Ball = { x: number; y: number; vx: number; vy: number; r: number; held: boolean; trail: Array<{ x: number; y: number; t: number }> };
 type Bit = { x: number; y: number; vx: number; vy: number; r: number; life: number };
 
+/** how much snow: ~150 flakes on a full-HD screen (medium). Lower areaPerFlake = more snow. */
+const SNOW = { areaPerFlake: 13000, max: 160 };
 const COL = 4;                                    // pile column width (px)
 const INTERACTIVE = "button, a, input, textarea, select, label, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable=true], [data-radix-popper-content-wrapper]";
 const HINT_KEY = "taskflow-snowball-hint";
@@ -36,8 +38,8 @@ export function FestiveSnow() {
     let hinted = false; try { hinted = localStorage.getItem(HINT_KEY) === "1"; } catch { /* ignore */ }
 
     const make = (y?: number): Flake => {
-      const star = Math.random() < 0.3;
-      return { x: Math.random() * w, y: y ?? Math.random() * h, r: star ? 0.6 + Math.random() * 0.9 : 1 + Math.random() * 2.2,
+      const star = Math.random() < 0.2;
+      return { x: Math.random() * w, y: y ?? Math.random() * h, r: star ? 0.6 + Math.random() * 0.9 : 1.2 + Math.random() * 2.3,
         vy: star ? 0 : 0.3 + Math.random() * 0.7, sway: 0.3 + Math.random() * 0.8, phase: Math.random() * Math.PI * 2, star, tw: 0.5 + Math.random() * 1.5 };
     };
     const resize = () => {
@@ -53,7 +55,7 @@ export function FestiveSnow() {
         const p1 = Math.random() * 6, p2 = Math.random() * 6;
         for (let i = 0; i < pile.length; i++) pile[i] = maxPile * (0.32 + 0.12 * Math.sin(i / 23 + p1) + 0.08 * Math.sin(i / 7.3 + p2));
       }
-      const n = Math.min(90, Math.round((w * h) / 22000));
+      const n = Math.min(SNOW.max, Math.round((w * h) / SNOW.areaPerFlake));   // medium snowfall
       flakes = Array.from({ length: n }, () => make());
     };
     const colAt = (x: number) => Math.max(0, Math.min(pile.length - 1, Math.round(x / COL)));
