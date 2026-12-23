@@ -284,14 +284,17 @@ export default function PaymentsPage() {
   const paidMutation = useMutation({
     mutationFn: async (id: string) => {
       if (!paidFrom) throw new Error("Choose which account it was paid from");
-      if (!receipt) throw new Error("Upload the payment receipt");
-      const path = `receipts/${id}/${Date.now()}_${receipt.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-      const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, receipt, { contentType: receipt.type || undefined, upsert: false });
-      if (upErr) throw upErr;
-      const { error } = await (supabase as any).rpc("mark_payment_paid", { p_id: id, p_receipt_path: path, p_receipt_name: receipt.name, p_paid_from: paidFrom });
+      // the receipt is optional — it can also be attached later from the payment
+      let path: string | null = null;
+      if (receipt) {
+        path = `receipts/${id}/${Date.now()}_${receipt.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+        const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, receipt, { contentType: receipt.type || undefined, upsert: false });
+        if (upErr) throw upErr;
+      }
+      const { error } = await (supabase as any).rpc("mark_payment_paid", { p_id: id, p_receipt_path: path, p_receipt_name: receipt?.name ?? null, p_paid_from: paidFrom });
       if (error) {
-        await supabase.storage.from(BUCKET).remove([path]).catch(() => {});
-        throw error;
+        if (path) await supabase.storage.from(BUCKET).remove([path]).catch(() => {});
+        throw new Error(/Upload the payment receipt/i.test(error.message ?? "") ? "Run TRILO_payment_receipt_optional.sql in Supabase to make the receipt optional" : error.message);
       }
     },
     onSuccess: () => {
@@ -800,7 +803,7 @@ export default function PaymentsPage() {
                           </button>
                         ))}
                       </div>
-                      <p className="pt-1 text-xs font-medium text-ink-muted">Upload the payment receipt *</p>
+                      <p className="pt-1 text-xs font-medium text-ink-muted">Upload the payment receipt <span className="font-normal">(optional — you can attach it later)</span></p>
                       <div className="relative">
                         <label className="flex items-center gap-2 w-full text-sm rounded-md border border-dashed border-border bg-background px-3 py-3 pr-10 cursor-pointer hover:bg-muted/40 transition-colors">
                           <Paperclip className="h-4 w-4 text-ink-muted shrink-0" />
@@ -818,7 +821,7 @@ export default function PaymentsPage() {
                       <div className="flex gap-2">
                         <Button variant="outline" className="flex-1" disabled={paidMutation.isPending}
                           onClick={() => { setPaying(false); setReceipt(null); setPaidFrom(""); }}>Cancel</Button>
-                        <Button className="flex-1 gap-1.5 bg-success hover:bg-success/90 text-white" disabled={!receipt || !paidFrom || paidMutation.isPending}
+                        <Button className="flex-1 gap-1.5 bg-success hover:bg-success/90 text-white" disabled={!paidFrom || paidMutation.isPending}
                           onClick={() => paidMutation.mutate(selected.id)}>
                           {paidMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                           {paidMutation.isPending ? "Saving…" : "Confirm payment"}
