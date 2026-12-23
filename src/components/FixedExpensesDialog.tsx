@@ -251,7 +251,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
       <div className="basis-full pl-12">
         <div className="overflow-hidden rounded-lg border border-border">
           <div className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 bg-muted/50 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-            <span>Month</span><span className="text-right">Payslips</span><span className="text-right">Total salary</span><span className="text-right">Status</span>
+            <span>Month</span><span className="text-right">Payslips</span><span className="text-right">Total salary</span><span className="text-right">Payment</span>
           </div>
           {shown.map(([m, v]) => {
             return (
@@ -260,7 +260,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                 <span className="font-medium text-ink-primary">{format(new Date(m + "T00:00:00"), "MMMM yyyy")}</span>
                 <span className="text-right tabular-nums text-ink-muted">{v.slips}</span>
                 <span className="text-right font-semibold tabular-nums text-ink-primary">{inr(v.total)}</span>
-                <span className="justify-self-end rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">Paid ✓</span>
+                <span className="justify-self-end rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">Linked from payslips ✓</span>
               </button>
             );
           })}
@@ -633,7 +633,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                       {isSlips(f) ? (
                         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${slips(month) ? "bg-success/15 text-success" : "bg-muted text-ink-muted"}`}
                           title="Linked automatically with the Payslips page">
-                          {slips(month) ? "Paid ✓ · payslips" : "Waiting for payslips"}
+                          {slips(month) ? "Linked from payslips ✓" : "Waiting for payslips"}
                         </span>
                       ) : p ? (
                         <span className="inline-flex items-center gap-0.5">
