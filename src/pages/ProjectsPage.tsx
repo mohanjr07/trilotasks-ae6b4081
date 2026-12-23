@@ -158,7 +158,7 @@ export default function ProjectsPage() {
     for (const sp of poSplits as Array<{ payment_id: string; po_id: string; amount: number }>) if (ok[sp.payment_id]) spent[sp.po_id] = (spent[sp.po_id] ?? 0) + Number(sp.amount || 0);
     const out: Record<string, number> = {};
     for (const po of allOrders) {
-      if (po.kind !== "vendor" || !(Number(po.value) > 0)) continue;
+      if (po.kind !== "vendor" || po.status === "closed" || !(Number(po.value) > 0)) continue;   // closed POs owe nothing
       const value = Number(po.value);
       const bal = Math.max(0, value - Number(po.deducted || 0) - (spent[po.id] ?? 0));
       if (bal <= 1) continue;
@@ -338,7 +338,7 @@ export default function ProjectsPage() {
                 projectMembers={projectMembers}
                 projectPOs={posOfProject(project.id, allOrders, poAllocs).filter((o) => o.kind === "vendor")}
                 profit={canSeeProfit ? profitByProject[project.id] : undefined}
-                poBalance={canSeeProfit ? poBalanceByProject[project.id] : undefined}
+                poBalance={canSeeProfit ? (poBalanceByProject[project.id] ?? 0) : undefined}
                 allProfiles={allProfiles}
                 isAdmin={isAdmin}
                 canEdit={canEditProjects}
@@ -531,12 +531,22 @@ function ProjectCard({
                 <TrendingUp className="h-3 w-3" /> {profit.profit >= 0 ? "Profit" : "Loss"} {inrShort(profit.profit)}{profit.pct != null ? ` · ${profit.pct}%` : ""}
               </span>
             )}
-            {poBalance != null && poBalance > 1 && (
+            {poBalance != null && (projectPOs.length === 0 ? (
+              <span title="No vendor Purchase Orders on this project"
+                className="inline-flex items-center gap-1 rounded-pill border border-border px-2 py-0.5 text-xs font-medium text-ink-muted">
+                <IndianRupee className="h-3 w-3" /> No PO
+              </span>
+            ) : poBalance > 1 ? (
               <span title="Purchase Orders: PO value − deductions − approved payments (this project's share of shared POs)"
                 className="inline-flex items-center gap-1 rounded-pill border border-destructive/30 bg-destructive/5 px-2 py-0.5 text-xs font-semibold text-destructive">
                 <IndianRupee className="h-3 w-3" /> PO to pay {inrShort(poBalance)}
               </span>
-            )}
+            ) : (
+              <span title="Every Purchase Order on this project is paid, tallied or closed"
+                className="inline-flex items-center gap-1 rounded-pill border border-success/40 bg-success/10 px-2 py-0.5 text-xs font-semibold text-success">
+                <IndianRupee className="h-3 w-3" /> PO paid ✓
+              </span>
+            ))}
             {profit?.hasSO && (
               <span title={`Sales Order ${inrShort(profit.so)} − invoiced ${inrShort(profit.billed ?? 0)}`}
                 className={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 text-xs font-semibold ${(profit.balanceBilling ?? 0) > 1 ? "border-primary/30 bg-primary/5 text-primary" : "border-success/40 bg-success/10 text-success"}`}>
