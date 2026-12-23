@@ -11,6 +11,8 @@ import { isFestive, setSnowOff, snowOff } from "@/lib/festive";
 
 type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase: number; star: boolean; tw: number };
 type Ball = { x: number; y: number; vx: number; vy: number; r: number; held: boolean; snow?: number; lastX?: number; trail: Array<{ x: number; y: number; t: number }> };
+/** a snowman being built: up to 3 balls stacked at x (bottom first) */
+type Stack = { x: number; balls: number[] };
 type Cleaner = { x: number; carried: number; cleared: number; speed: number };
 type Bit = { x: number; y: number; vx: number; vy: number; r: number; life: number };
 
@@ -18,7 +20,7 @@ type Bit = { x: number; y: number; vx: number; vy: number; r: number; life: numb
 const SNOW = { areaPerFlake: 13000, max: 160, pileSpeed: 3 };   // pileSpeed: how fast snow builds up at the bottom
 const COL = 4;                                    // pile column width (px)
 const INTERACTIVE = "button, a, input, textarea, select, label, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable=true], [data-radix-popper-content-wrapper]";
-const HINT_KEY = "taskflow-snowball-hint";
+const HINT_KEY = "taskflow-snowman-hint";
 
 export function FestiveSnow() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -37,6 +39,13 @@ export function FestiveSnow() {
     let w = 0, h = 0, raf = 0, flakes: Flake[] = [], pile = new Float32Array(0), maxPile = 30;
     let ball: Ball | null = null; const flying: Ball[] = []; let bits: Bit[] = [];
     let cleaner: Cleaner | null = null;
+    const stacks: Stack[] = [];
+    /** centre heights of each ball in a stack */
+    const ballYs = (st: Stack) => { const ys: number[] = []; let top = h; st.balls.forEach((r, i) => { const y = i === 0 ? h - r : top - r * 0.72; ys.push(y); top = y - r; }); return ys; };
+    const stackAt = (x: number, y?: number) => stacks.find((st) => {
+      const ys = ballYs(st), r = st.balls[st.balls.length - 1];
+      return st.balls.length < 3 && Math.abs(x - st.x) < Math.max(r, 24) && (y == null || y < ys[ys.length - 1] + r);
+    });
     // the snow cleaner: runs left → right pushing the snow with his shovel, and leaves the screen with it
     const startCleaner = () => { if (!cleaner) cleaner = { x: -60, carried: 0, cleared: -1, speed: Math.max(4, w / 230) }; if (still) { pile.fill(0); draw(0); } };
     const drawCleaner = (c: Cleaner, isDark: boolean) => {
@@ -156,6 +165,7 @@ export function FestiveSnow() {
         for (let i = Math.max(0, c.cleared + 1); i <= front && i < pile.length; i++) { c.carried += pile[i]; pile[i] = 0; }
         for (let i = 0; i <= Math.min(front, pile.length - 1); i++) pile[i] = 0;   // keep it clean behind him
         c.cleared = Math.max(c.cleared, front);
+        for (let k = stacks.length - 1; k >= 0; k--) if (stacks[k].x < c.x + 40) { c.carried += stacks[k].balls.reduce((t, r) => t + r * r * 0.3, 0); stacks.splice(k, 1); }
         drawCleaner(c, isDark);
         if (c.x > w + 140) cleaner = null;                                         // gone, and the snow with him
       }
@@ -174,7 +184,40 @@ export function FestiveSnow() {
         if (b.x > w - b.r) { b.x = w - b.r; hit = Math.abs(b.vx) > 3; b.vx = -b.vx * 0.5; }
         if (b.y < b.r && b.vy < 0) { b.y = b.r; hit = true; }
         if (b.y + b.r >= h - pileAt(b.x)) { hit = true; addSnow(b.x, b.r * 0.9, 4); }
+        for (let k = stacks.length - 1; k >= 0 && !hit; k--) {
+          const st = stacks[k], ys = ballYs(st), top = st.balls.length - 1;
+          if (Math.hypot(b.x - st.x, b.y - ys[top]) < b.r + st.balls[top]) {
+            hit = true; splat(st.x, ys[top], st.balls[top], b.vx, b.vy); st.balls.pop(); if (!st.balls.length) stacks.splice(k, 1);
+          }
+        }
         if (hit) { splat(b.x, b.y, b.r, b.vx, b.vy); flying.splice(i, 1); } else drawBall(b);
+      }
+      // snowmen
+      for (const st of stacks) {
+        const ys = ballYs(st);
+        st.balls.forEach((r, i) => drawBall({ x: st.x, y: ys[i], r } as Ball));
+        if (st.balls.length >= 2) {                                   // arms + buttons on the middle ball
+          const mi = st.balls.length === 3 ? 1 : 0, mr = st.balls[mi], my = ys[mi];
+          ctx.strokeStyle = "#78350f"; ctx.lineWidth = Math.max(2, mr * 0.08); ctx.lineCap = "round";
+          for (const sgn of [-1, 1]) {
+            ctx.beginPath(); ctx.moveTo(st.x + sgn * mr * 0.8, my - mr * 0.1); ctx.lineTo(st.x + sgn * mr * 1.7, my - mr * 0.7);
+            ctx.moveTo(st.x + sgn * mr * 1.45, my - mr * 0.55); ctx.lineTo(st.x + sgn * mr * 1.6, my - mr * 0.95); ctx.stroke();
+          }
+          ctx.fillStyle = "#1f2937";
+          for (let k = -1; k <= 1; k++) { ctx.beginPath(); ctx.arc(st.x, my + k * mr * 0.38, Math.max(1.5, mr * 0.08), 0, Math.PI * 2); ctx.fill(); }
+        }
+        if (st.balls.length === 3) {                                   // face, scarf and hat: it's a snowman!
+          const r = st.balls[2], y = ys[2], x = st.x;
+          ctx.fillStyle = "#111827";
+          for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.arc(x + sgn * r * 0.33, y - r * 0.22, Math.max(1.6, r * 0.11), 0, Math.PI * 2); ctx.fill(); }
+          for (let k = -2; k <= 2; k++) { ctx.beginPath(); ctx.arc(x + k * r * 0.17, y + r * 0.38 + Math.abs(k) * -r * 0.06, Math.max(1, r * 0.06), 0, Math.PI * 2); ctx.fill(); }
+          ctx.fillStyle = "#f97316"; ctx.beginPath(); ctx.moveTo(x, y - r * 0.05); ctx.lineTo(x + r * 0.95, y + r * 0.08); ctx.lineTo(x, y + r * 0.18); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = "#dc2626"; ctx.fillRect(x - r * 0.95, y + r * 0.78, r * 1.9, r * 0.28);       // scarf
+          ctx.fillRect(x + r * 0.35, y + r * 0.9, r * 0.3, r * 0.75);
+          ctx.fillStyle = "#111827"; ctx.fillRect(x - r * 0.95, y - r * 0.95, r * 1.9, r * 0.16);         // hat brim
+          ctx.fillRect(x - r * 0.6, y - r * 1.75, r * 1.2, r * 0.85);
+          ctx.fillStyle = "#dc2626"; ctx.fillRect(x - r * 0.6, y - r * 1.1, r * 1.2, r * 0.14);
+        }
       }
       if (ball) drawBall(ball);
       // splat bits
@@ -187,12 +230,12 @@ export function FestiveSnow() {
       // first time there's a real pile: tell people they can throw it
       if (!hinted && t > 4000) {
         hinted = true; try { localStorage.setItem(HINT_KEY, "1"); } catch { /* ignore */ }
-        toast("❄️ Snow is piling up at the bottom", { description: "Grab some with your mouse, fling it and let go to throw a snowball." });
+        toast("❄️ Snow is piling up at the bottom", { description: "Drag along the bottom to roll a snowball. Fling it to throw — or let go gently to put it down, and stack 3 balls to build a snowman! ⛄" });
       }
     };
 
     // ── grab & throw ──
-    const onPile = (x: number, y: number) => pileAt(x) > 5 && y >= h - pileAt(x) - 8;
+    const onPile = (x: number, y: number) => pileAt(x) > 2 && y >= h - pileAt(x) - 10;
     /** roll the ball along the bottom to x: it picks up ALL the snow it passes over and grows */
     const roll = (b: Ball, x: number) => {
       const from = Math.min(b.lastX ?? x, x) - b.r * 0.8, to = Math.max(b.lastX ?? x, x) + b.r * 0.8;
@@ -225,13 +268,22 @@ export function FestiveSnow() {
     const up = (e: PointerEvent) => {
       if (!ball) return;
       e.preventDefault(); e.stopPropagation();
-      const tr = ball.trail, a = tr[0], z = tr[tr.length - 1];
+      const now = performance.now();
+      const tr = ball.trail.filter((p) => now - p.t < 90), a = tr[0], z = tr[tr.length - 1];
       const dt = Math.max(16, (z?.t ?? 0) - (a?.t ?? 0));
-      ball.vx = a && z ? ((z.x - a.x) / dt) * 16 : 0;
-      ball.vy = a && z ? ((z.y - a.y) / dt) * 16 : 0;
+      ball.vx = a && z && tr.length > 1 ? ((z.x - a.x) / dt) * 16 : 0;
+      ball.vy = a && z && tr.length > 1 ? ((z.y - a.y) / dt) * 16 : 0;
       const sp = Math.hypot(ball.vx, ball.vy), maxSp = 38;
-      if (sp > maxSp) { ball.vx *= maxSp / sp; ball.vy *= maxSp / sp; }
-      ball.held = false; flying.push(ball); ball = null;
+      if (sp < 5) {
+        // gently let go = put it down. On top of a snowman-in-progress it stacks; otherwise it's a new base.
+        const st = stackAt(ball.x, ball.y);
+        if (st) st.balls.push(Math.max(8, Math.min(ball.r, st.balls[st.balls.length - 1] * 0.8)));
+        else if (stacks.length < 6) stacks.push({ x: Math.max(ball.r, Math.min(w - ball.r, ball.x)), balls: [ball.r] });
+        ball = null;
+      } else {
+        if (sp > maxSp) { ball.vx *= maxSp / sp; ball.vy *= maxSp / sp; }
+        ball.held = false; flying.push(ball); ball = null;
+      }
       swallow = true; setTimeout(() => { swallow = false; }, 0);
       document.documentElement.style.cursor = ""; document.documentElement.style.userSelect = "";
     };
