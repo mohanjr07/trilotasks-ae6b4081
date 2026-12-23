@@ -2,6 +2,7 @@
 //  • Android → download the TaskFlow Android app (APK hosted on this site)
 //  • iPhone  → Share → Add to Home Screen
 // Hidden inside the Android app itself, on desktop, and once dismissed.
+import { festiveLogo } from "@/lib/festive";
 import { useEffect, useState } from "react";
 import { Download, Share, X } from "lucide-react";
 import { isNativeApp } from "@/lib/platform";
@@ -35,7 +36,7 @@ export default function InstallAppBanner() {
 
   return (
     <div className="mb-4 flex items-center gap-3 rounded-2xl border border-primary/20 bg-accent-light p-3">
-      <img src="/icon-192.png" alt="" className="h-11 w-11 rounded-xl shrink-0 shadow-sm" />
+      <img src={"/" + festiveLogo("icon-192.png")} alt="" className="h-11 w-11 rounded-xl shrink-0 shadow-sm" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-ink-primary">TaskFlow app</p>
         {android ? (
