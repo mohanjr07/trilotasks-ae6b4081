@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import SantaSleigh from "@/components/SantaSleigh";
 import { festiveLogo } from "@/lib/festive";
 import { Download } from "lucide-react";
 import { isNativeApp } from "@/lib/platform";
@@ -280,6 +281,8 @@ export default function LoginPage() {
           className="w-full max-w-md relative z-10"
         >
           <div className="mb-8 text-center relative">
+            {/* Christmas: Santa and his sleigh fly past the logo */}
+            <SantaSleigh className="-top-6 z-20" />
             {/* Animated ring around logo */}
             <motion.div
               className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[220px] h-[220px] rounded-full border-2 border-dashed border-[#5c5fef] opacity-20"

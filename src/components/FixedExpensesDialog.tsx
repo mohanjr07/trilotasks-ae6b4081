@@ -30,7 +30,7 @@ const iconFor = (name?: string | null) => {
 };
 type Section = { id: string; name: string; sort: number };
 
-type Fixed = { id: string; name: string; category: string; section_id?: string | null; frequency?: "monthly" | "yearly"; due_month?: number | null; amount: number; due_day: number | null; payee: string | null; project_id: string | null; notes: string | null; active: boolean; created_at?: string };
+type Fixed = { id: string; name: string; category: string; section_id?: string | null; frequency?: "monthly" | "yearly"; due_month?: number | null; amount: number; due_day: number | null; payee: string | null; project_id: string | null; notes: string | null; active: boolean; created_at?: string; source?: "manual" | "payslips" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const isYearly = (f: Partial<Fixed>) => f.frequency === "yearly";
 /** the month a payment is stored against: monthly = that month, yearly = the due month of that year (TRILO_fixed_frequency_salary.sql) */
@@ -52,13 +52,16 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     queryKey: ["fixed-expenses"],
     enabled: open,
     queryFn: async () => {
-      const [f, p, sec] = await Promise.all([
+      const [f, p, sec, ps] = await Promise.all([
         sb.from("fixed_expenses").select("*").order("name"),
         sb.from("payment_requests").select("id, fixed_expense_id, fixed_month, status, paid_at, amount").not("fixed_expense_id", "is", null),
         sb.from("fixed_expense_sections").select("*").order("sort").order("name"),
+        sb.rpc("fixed_payslip_totals"),                                   // TRILO_fixed_salary_payslips.sql
       ]);
-      if (f.error) return { missing: true, sectionsMissing: true, items: [] as Fixed[], pays: [] as MonthPay[], sections: [] as Section[] };
-      return { missing: false, sectionsMissing: !!sec.error, items: (f.data ?? []) as Fixed[], pays: (p.data ?? []) as MonthPay[], sections: (sec.data ?? []) as Section[] };
+      const slipTotals: Record<string, { total: number; slips: number }> = {};
+      for (const r of (ps.data ?? []) as Array<{ pay_month: string; total: number; slips: number }>) slipTotals[String(r.pay_month).slice(0, 7) + "-01"] = { total: Number(r.total || 0), slips: Number(r.slips || 0) };
+      if (f.error) return { missing: true, sectionsMissing: true, items: [] as Fixed[], pays: [] as MonthPay[], sections: [] as Section[], slipTotals };
+      return { missing: false, sectionsMissing: !!sec.error, items: (f.data ?? []) as Fixed[], pays: (p.data ?? []) as MonthPay[], sections: (sec.data ?? []) as Section[], slipTotals };
     },
   });
   const items = data?.items ?? [];
@@ -101,10 +104,15 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     return true;
   };
   const payFor = (f: Fixed, m = month) => (data?.pays ?? []).find((p) => p.fixed_expense_id === f.id && p.fixed_month?.slice(0, 10) === slotOf(f, m));
+  // the salary item that follows the Payslips page: its amount is the month's total net pay
+  const isSlips = (f: Partial<Fixed>) => f.source === "payslips";
+  const slips = (m: string) => data?.slipTotals?.[m.slice(0, 7) + "-01"];
+  const slipYear = (y: string) => Object.entries(data?.slipTotals ?? {}).filter(([m]) => m.startsWith(y)).reduce((t, [, v]) => t + v.total, 0);
+  const amountFor = (f: Fixed, m: string) => (isSlips(f) ? slips(m)?.total ?? 0 : Number(f.amount || 0));
   const active = items.filter((i) => i.active);
   const dueNow = active.filter((i) => dueIn(i, month));
-  const monthTotal = dueNow.reduce((t, i) => t + Number(i.amount || 0), 0);
-  const yearlyCost = active.reduce((t, i) => t + Number(i.amount || 0) * (isYearly(i) ? 1 : 12), 0);
+  const monthTotal = dueNow.reduce((t, i) => t + amountFor(i, month), 0);
+  const yearlyCost = active.reduce((t, i) => t + (isSlips(i) ? slipYear(month.slice(0, 4)) : Number(i.amount || 0) * (isYearly(i) ? 1 : 12)), 0);
   const done = useMemo(() => dueNow.filter((i) => payFor(i)).length, [dueNow, data, month]);   // eslint-disable-line react-hooks/exhaustive-deps
   // ── year view: expected vs paid per item ──
   const year = month.slice(0, 4);
@@ -116,7 +124,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     const from = f.created_at && f.created_at.slice(0, 4) === year ? Number(f.created_at.slice(5, 7)) : f.created_at && f.created_at.slice(0, 4) > year ? 13 : 1;
     const startsIn = (i: number) => !f.created_at || `${year}-${String(i).padStart(2, "0")}` >= f.created_at.slice(0, 7);
     const plan = isYearly(f) ? (startsIn(f.due_month ?? 12) ? 1 : 0) : Math.max(0, 13 - from);
-    const expected = f.active ? Math.max(Number(f.amount || 0) * plan, paid + inPay) : paid + inPay;
+    const expected = f.active ? Math.max(isSlips(f) ? slipYear(year) : Number(f.amount || 0) * plan, paid + inPay) : paid + inPay;
     return { f, pays, paid, inPay, expected, pending: Math.max(0, expected - paid - inPay) };
   }).filter((r) => r.f.active || r.pays.length), [items, data, year]);
   const yearTot = yearRows.reduce((t, r) => ({ expected: t.expected + r.expected, paid: t.paid + r.paid, inPay: t.inPay + r.inPay, pending: t.pending + r.pending }), { expected: 0, paid: 0, inPay: 0, pending: 0 });
@@ -140,7 +148,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const words = (t?: string | null) => (t ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !["the", "and", "for", "charges", "payment", "month"].includes(w));
   /** how well a payment fits an item: same amount + shared words */
   const score = (f: Fixed, c: Cand) => {
-    const sameAmt = Math.abs(Number(c.amount) - Number(f.amount)) <= 1;
+    const sameAmt = Math.abs(Number(c.amount) - amountFor(f, monthOfPay(c))) <= 1 && amountFor(f, monthOfPay(c)) > 0;
     const w = new Set([...words(f.name), ...words(f.payee), ...words(sectionName(f.section_id))]);
     const hits = words(c.purpose).filter((x) => w.has(x)).length;
     return (sameAmt ? 10 : 0) + hits * 3;
@@ -212,11 +220,11 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const save = async () => {
     if (!edit) return;
     if (!edit.name?.trim()) { toast.error("Enter a name"); return; }
-    if (!(Number(edit.amount) > 0)) { toast.error(`Enter the ${isYearly(edit) ? "yearly" : "monthly"} amount`); return; }
+    if (!isSlips(edit) && !(Number(edit.amount) > 0)) { toast.error(`Enter the ${isYearly(edit) ? "yearly" : "monthly"} amount`); return; }
     const hasFreq = items.some((i) => "frequency" in i);
     if (isYearly(edit) && !hasFreq && items.length) { toast.error("Run TRILO_fixed_frequency_salary.sql in Supabase to add yearly items"); return; }
     const row = {
-      name: edit.name.trim(), category: edit.category ?? "other", amount: Number(edit.amount),
+      name: edit.name.trim(), category: edit.category ?? "other", amount: isSlips(edit) ? Number(edit.amount || 1) : Number(edit.amount),
       ...(data?.sectionsMissing ? {} : { section_id: edit.section_id || null }),
       due_day: edit.due_day ? Math.min(31, Math.max(1, Number(edit.due_day))) : null,
       ...(hasFreq || isYearly(edit) ? { frequency: isYearly(edit) ? "yearly" : "monthly", due_month: isYearly(edit) ? Number(edit.due_month || Number(month.slice(5, 7))) : null } : {}),
@@ -381,7 +389,8 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
             <label className="block text-xs font-medium text-ink-secondary">Name *
               <Input value={edit.name ?? ""} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="e.g. Office rent – Chennai" className="mt-1 h-9" />
             </label>
-            <div>
+            {isSlips(edit) && <p className="rounded-lg bg-primary/5 p-2.5 text-xs text-ink-secondary">The amount follows the <b>Payslips</b> page: each month it is the total net pay of that month's payslips.</p>}
+            <div className={isSlips(edit) ? "hidden" : ""}>
               <p className="mb-1 text-xs font-medium text-ink-secondary">Repeats</p>
               <div className="inline-flex rounded-lg border border-border p-0.5">
                 {(["monthly", "yearly"] as const).map((fq) => (
@@ -392,7 +401,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                 ))}
               </div>
             </div>
-            <div className={`grid gap-3 ${isYearly(edit) ? "grid-cols-3" : "grid-cols-2"}`}>
+            <div className={`grid gap-3 ${isSlips(edit) ? "hidden" : isYearly(edit) ? "grid-cols-3" : "grid-cols-2"}`}>
               <label className="block text-xs font-medium text-ink-secondary">{isYearly(edit) ? "Yearly" : "Monthly"} amount (₹) *
                 <Input type="number" inputMode="decimal" min={0} value={edit.amount ?? ""} onChange={(e) => setEdit({ ...edit, amount: e.target.value as any })} className="mt-1 h-9" />
               </label>
@@ -539,7 +548,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                   const list = data?.sectionsMissing ? items : items.filter((f) => (f.section_id ?? null) === sec.id);
                   if (!list.length || (data?.sectionsMissing && sec.id !== null)) return null;
                   const SecIcon = iconFor(sec.name);
-                  const secTotal = list.filter((f) => f.active && dueIn(f, month)).reduce((t, f) => t + Number(f.amount || 0), 0);
+                  const secTotal = list.filter((f) => f.active && dueIn(f, month)).reduce((t, f) => t + amountFor(f, month), 0);
                   return (
                     <div key={sec.id ?? "none"}>
                       {sec.name && (
@@ -575,9 +584,11 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-light text-primary"><c.icon className="h-4 w-4" /></span>
                       <div className="min-w-0 flex-1">
                         <p className="font-medium text-ink-primary">{f.name}{!f.active && <span className="ml-2 text-[11px] text-ink-muted">(stopped)</span>}</p>
-                        <p className="text-xs text-ink-muted">{[c.label, isYearly(f) ? `Yearly · ${MONTHS[(f.due_month ?? 1) - 1]}` : null, f.payee, f.due_day ? `due on the ${ordinal(f.due_day)}` : null].filter(Boolean).join(" · ")}</p>
+                        <p className="text-xs text-ink-muted">{isSlips(f)
+                          ? (slips(month) ? `${slips(month)!.slips} payslip${slips(month)!.slips === 1 ? "" : "s"} · from Payslips` : "No payslips for this month yet · from Payslips")
+                          : [c.label, isYearly(f) ? `Yearly · ${MONTHS[(f.due_month ?? 1) - 1]}` : null, f.payee, f.due_day ? `due on the ${ordinal(f.due_day)}` : null].filter(Boolean).join(" · ")}</p>
                       </div>
-                      <span className="font-semibold tabular-nums text-ink-primary">{inr(Number(f.amount))}</span>
+                      <span className="font-semibold tabular-nums text-ink-primary">{isSlips(f) && !slips(month) ? "—" : inr(amountFor(f, month))}</span>
                       {p ? (
                         <span className="inline-flex items-center gap-0.5">
                           <button type="button" onClick={() => onOpenPayment?.(p.id)}
@@ -591,7 +602,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                         <span className="rounded-full bg-muted px-2.5 py-1 text-xs text-ink-muted">Due in {MONTHS[(f.due_month ?? 1) - 1]}</span>
                       ) : (
                         <span className="inline-flex flex-wrap gap-1.5">
-                          {f.active && (
+                          {f.active && !(isSlips(f) && !slips(month)) && (
                             <Button size="sm" variant="outline" className="h-8" disabled={busy === f.id} onClick={() => payNow(f)}>
                               {busy === f.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />} {isYearly(f) ? "Pay this year" : "Pay this month"}
                             </Button>
