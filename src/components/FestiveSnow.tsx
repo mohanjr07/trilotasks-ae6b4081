@@ -42,10 +42,6 @@ export function FestiveSnow() {
     const stacks: Stack[] = [];
     /** centre heights of each ball in a stack */
     const ballYs = (st: Stack) => { const ys: number[] = []; let top = h; st.balls.forEach((r, i) => { const y = i === 0 ? h - r : top - r * 0.72; ys.push(y); top = y - r; }); return ys; };
-    const stackAt = (x: number, y?: number) => stacks.find((st) => {
-      const ys = ballYs(st), r = st.balls[st.balls.length - 1];
-      return st.balls.length < 3 && Math.abs(x - st.x) < Math.max(r, 24) && (y == null || y < ys[ys.length - 1] + r);
-    });
     // the snow cleaner: runs left → right pushing the snow with his shovel, and leaves the screen with it
     const startCleaner = () => { if (!cleaner) cleaner = { x: -60, carried: 0, cleared: -1, speed: Math.max(4, w / 230) }; if (still) { pile.fill(0); draw(0); } };
     const drawCleaner = (c: Cleaner, isDark: boolean) => {
@@ -230,7 +226,7 @@ export function FestiveSnow() {
       // first time there's a real pile: tell people they can throw it
       if (!hinted && t > 4000) {
         hinted = true; try { localStorage.setItem(HINT_KEY, "1"); } catch { /* ignore */ }
-        toast("❄️ Snow is piling up at the bottom", { description: "Drag along the bottom to roll a snowball. Fling it to throw — or let go gently to put it down, and stack 3 balls to build a snowman! ⛄" });
+        toast("❄️ Snow is piling up at the bottom", { description: "Drag along the bottom to roll a snowball. Fling it to throw — or let go gently to put it down, and stack 3 balls to build a snowman! ⛄ You can pick any ball up again and move it." });
       }
     };
 
@@ -244,8 +240,27 @@ export function FestiveSnow() {
       b.x = Math.max(b.r, Math.min(w - b.r, x)); b.y = h - b.r; b.lastX = x;     // keep the whole ball on screen
     };
     const free = (el: EventTarget | null) => !(el instanceof Element && el.closest(INTERACTIVE));
+    /** a placed ball (snowman part) under the pointer → [stack index, ball index] */
+    const placedAt = (x: number, y: number): [number, number] | null => {
+      for (let k = stacks.length - 1; k >= 0; k--) {
+        const ys = ballYs(stacks[k]);
+        for (let i = stacks[k].balls.length - 1; i >= 0; i--) if (Math.hypot(x - stacks[k].x, y - ys[i]) <= stacks[k].balls[i] + 2) return [k, i];
+      }
+      return null;
+    };
     const down = (e: PointerEvent) => {
-      if (still || e.button > 0 || !onPile(e.clientX, e.clientY) || !free(e.target)) return;
+      if (still || e.button > 0 || !free(e.target)) return;
+      const hitBall = placedAt(e.clientX, e.clientY);
+      if (hitBall) {
+        // lift a placed ball: it comes off, and any balls above it drop down
+        e.preventDefault(); e.stopPropagation();
+        const [k, i] = hitBall, st = stacks[k], r = st.balls[i];
+        st.balls.splice(i, 1); if (!st.balls.length) stacks.splice(k, 1);
+        ball = { x: e.clientX, y: e.clientY, vx: 0, vy: 0, r, held: true, snow: Math.pow(Math.max(0, r - 6) / 0.8, 2), lastX: e.clientX, trail: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
+        document.documentElement.style.cursor = "grabbing"; document.documentElement.style.userSelect = "none";
+        return;
+      }
+      if (!onPile(e.clientX, e.clientY)) return;
       e.preventDefault(); e.stopPropagation();
       ball = { x: e.clientX, y: e.clientY - 6, vx: 0, vy: 0, r: 6, held: true, snow: 0, lastX: e.clientX, trail: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
       roll(ball, e.clientX);
@@ -256,13 +271,13 @@ export function FestiveSnow() {
       if (ball) {
         e.preventDefault();
         if (e.clientY >= h - maxPile - 70) roll(ball, e.clientX);      // low down: roll it along the ground
-        else { ball.x = e.clientX; ball.y = e.clientY - 6; ball.lastX = e.clientX; }
+        else { ball.x = e.clientX; ball.y = e.clientY; ball.lastX = e.clientX; }
         const now = performance.now();
         ball.trail.push({ x: e.clientX, y: e.clientY, t: now });
         ball.trail = ball.trail.filter((p) => now - p.t < 90);
         return;
       }
-      const over = onPile(e.clientX, e.clientY) && free(e.target);
+      const over = (onPile(e.clientX, e.clientY) || !!placedAt(e.clientX, e.clientY)) && free(e.target);
       document.documentElement.style.cursor = over ? "grab" : "";
     };
     const up = (e: PointerEvent) => {
@@ -276,8 +291,9 @@ export function FestiveSnow() {
       const sp = Math.hypot(ball.vx, ball.vy), maxSp = 38;
       if (sp < 5) {
         // gently let go = put it down. On top of a snowman-in-progress it stacks; otherwise it's a new base.
-        const st = stackAt(ball.x, ball.y);
-        if (st) st.balls.push(Math.max(8, Math.min(ball.r, st.balls[st.balls.length - 1] * 0.8)));
+        // dropped on a snowman: it goes in at the height you let go — on top, in the middle, or at the bottom
+        const st = stacks.find((q) => q.balls.length < 3 && Math.abs(ball!.x - q.x) < Math.max(...q.balls, 24));
+        if (st) { const ys = ballYs(st); st.balls.splice(ys.filter((y) => y > ball!.y).length, 0, ball.r); }
         else if (stacks.length < 6) stacks.push({ x: Math.max(ball.r, Math.min(w - ball.r, ball.x)), balls: [ball.r] });
         ball = null;
       } else {
