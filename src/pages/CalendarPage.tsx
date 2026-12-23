@@ -396,7 +396,7 @@ function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
         .select("*")
         .gte("date", format(new Date(), "yyyy-MM-dd"))
         .order("date")
-        .limit(10);
+        .limit(500);        // all upcoming holidays (the list shows 10 until "Show all")
       return data ?? [];
     },
   });
@@ -413,6 +413,7 @@ function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
     },
   });
 
+  const [showAll, setShowAll] = useState(false);
   if (isLoading) return <div className="space-y-2">{[1,2,3].map(i => <div key={i} className="h-14 bg-muted animate-pulse rounded-lg" />)}</div>;
 
   if (!holidays.length) return (
@@ -423,7 +424,7 @@ function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
 
   return (
     <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="space-y-2">
-      {holidays.map((h: any) => (
+      {(showAll ? holidays : holidays.slice(0, 10)).map((h: any) => (
         <motion.div key={h.id} variants={staggerItem}
           className="flex items-center gap-4 rounded-card bg-card p-4 shadow-card hover:shadow-card-hover transition-shadow">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-destructive/10">
@@ -449,6 +450,12 @@ function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
           )}
         </motion.div>
       ))}
+      {holidays.length > 10 && (
+        <button type="button" onClick={() => setShowAll(!showAll)}
+          className="w-full rounded-card border border-dashed border-border py-2.5 text-sm font-medium text-primary hover:bg-muted/40">
+          {showAll ? "Show next 10 only" : `Show all ${holidays.length} upcoming holidays`}
+        </button>
+      )}
     </motion.div>
   );
 }
