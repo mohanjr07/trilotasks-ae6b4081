@@ -29,7 +29,7 @@ const refetchBadFiles = () => Promise.all([...badFiles].map((u) => fetch(u, { ca
 function reloadOnce() {
   try {
     const last = Number(sessionStorage.getItem("tf-chunk-reload") || 0);
-    if (Date.now() - last < 30_000) return false;          // don't loop
+    if (Date.now() - last < 10_000) return false;          // don't loop
     sessionStorage.setItem("tf-chunk-reload", String(Date.now()));
   } catch { /* storage blocked */ }
   Promise.all([clearSavedFiles(), refetchBadFiles()]).finally(() => window.location.reload());
@@ -72,6 +72,21 @@ export default class ErrorBoundary extends Component<{ children: ReactNode; inli
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
+    if (isChunkError(error)) {
+      // a new version was just published while this page was open — not a real crash
+      return (
+        <div className={this.props.inline ? "py-16" : "flex min-h-screen items-center justify-center bg-background p-6"}>
+          <div className="mx-auto max-w-md rounded-xl border border-border bg-card p-6 text-center shadow-sm">
+            <p className="font-heading text-lg font-semibold text-ink-primary">TaskFlow was just updated</p>
+            <p className="mt-2 text-sm text-ink-muted">A new version is ready. Tap Reload to open it.</p>
+            <button onClick={hardReload}
+              className="mt-4 inline-flex h-10 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">
+              Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className={this.props.inline ? "py-16" : "flex min-h-screen items-center justify-center bg-background p-6"}>
         <div className="mx-auto max-w-md rounded-xl border border-border bg-card p-6 text-center shadow-sm">
