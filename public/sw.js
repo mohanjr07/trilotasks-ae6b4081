@@ -2,7 +2,7 @@
 // Always loads fresh from the network so every update you push shows up right away.
 // Only if the phone is offline does it fall back to the last saved copy of the app shell.
 const CACHE = "taskflow-shell-v3";
-const ASSETS = "taskflow-assets-v2";   // hashed JS/CSS files never change, so keep them on the phone (v2: clears any bad copies)
+const ASSETS = "taskflow-assets-v3";   // hashed JS/CSS files never change, so keep them on the phone (v3: clears any bad copies)
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/icon-192.png"])).then(() => self.skipWaiting()));
@@ -23,13 +23,19 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.startsWith("/download/") || /\.(apk|json)$/.test(url.pathname)) return; // app downloads go straight to the network
   // app code (/assets/index-abc123.js …): served from the phone after the first load
   if (url.pathname.includes("/assets/") && /-[A-Za-z0-9_-]{6,}\.(js|css|woff2?|png|svg|jpg)$/.test(url.pathname)) {
+    // If the browser's own cache holds the site's HTML page in place of this file (it happens when a file
+    // was asked for while a new version was still being published), fetch it again straight from the
+    // server. Never hand the HTML page to the app as code — that is what crashed pages with
+    // "Cannot read properties of undefined (reading 'default')".
+    const isHtml = (res) => (res.headers.get("content-type") || "").includes("text/html");
     e.respondWith(
-      caches.open(ASSETS).then((c) => c.match(req).then((hit) => hit || fetch(req).then((res) => {
-        // keep only real code/styles/images — never an error page or the site's HTML in place of a file
-        const type = res.headers.get("content-type") || "";
-        if (res.ok && !type.includes("text/html")) c.put(req, res.clone());
-        return res;
-      })))
+      caches.open(ASSETS).then((c) => c.match(req).then(async (hit) => {
+        if (hit && !isHtml(hit)) return hit;
+        let res = await fetch(req);
+        if (!res.ok || isHtml(res)) res = await fetch(req, { cache: "reload" });   // skip the browser cache
+        if (res.ok && !isHtml(res)) { c.put(req, res.clone()); return res; }
+        return new Response("Missing app file: " + url.pathname, { status: 404, headers: { "content-type": "text/plain" } });
+      }))
     );
     return;
   }

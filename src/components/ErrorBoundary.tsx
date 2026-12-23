@@ -18,24 +18,38 @@ async function clearSavedFiles() {
   } catch { /* ignore */ }
 }
 
+/** files that failed: load each once more straight from the server, so the browser's cache drops a bad copy */
+const badFiles = new Set<string>();
+const noteBadFile = (e: unknown) => {
+  const m = String((e as any)?.message ?? e).match(/https?:\/\/\S+?\.(?:js|css)/);
+  if (m) badFiles.add(m[0]);
+};
+const refetchBadFiles = () => Promise.all([...badFiles].map((u) => fetch(u, { cache: "reload" }).catch(() => {})));
+
 function reloadOnce() {
   try {
     const last = Number(sessionStorage.getItem("tf-chunk-reload") || 0);
     if (Date.now() - last < 30_000) return false;          // don't loop
     sessionStorage.setItem("tf-chunk-reload", String(Date.now()));
   } catch { /* storage blocked */ }
-  clearSavedFiles().finally(() => window.location.reload());
+  Promise.all([clearSavedFiles(), refetchBadFiles()]).finally(() => window.location.reload());
   return true;
 }
 
 /** the "Reload" button: clear saved page files first, then load fresh */
 export function hardReload() {
-  clearSavedFiles().finally(() => window.location.reload());
+  Promise.all([clearSavedFiles(), refetchBadFiles()]).finally(() => window.location.reload());
 }
 
 // a page file from the previous version failed to load → reload to get the new one
 if (typeof window !== "undefined") {
-  window.addEventListener("vite:preloadError", (ev) => { ev.preventDefault(); reloadOnce(); });
+  // Only swallow the error when we really reload. Otherwise let it through, so the page shows the real
+  // reason — swallowing it makes the page load "nothing" and crash with "reading 'default'".
+  window.addEventListener("vite:preloadError", (ev) => {
+    console.error("[TaskFlow] page file failed to load:", (ev as any).payload);
+    noteBadFile((ev as any).payload);
+    if (reloadOnce()) ev.preventDefault();
+  });
 }
 
 type State = { error: Error | null; where?: string };
@@ -52,7 +66,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode; inli
     // the first few components above the failure — tells us which part of the page broke
     const where = (info?.componentStack ?? "").split("\n").map((l) => l.trim().replace(/^at\s+/, "").split(" (")[0]).filter(Boolean).slice(0, 4).join(" ‹ ");
     if (where) this.setState({ where });
-    if (isChunkError(error)) reloadOnce();
+    if (isChunkError(error)) { noteBadFile(error); reloadOnce(); }
   }
 
   render() {
