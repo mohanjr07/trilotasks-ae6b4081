@@ -76,7 +76,7 @@ function fixLonePunch<T extends { punch_in: string | null; punch_out: string | n
 }
 const minToTime = (t: number) => fmtTime(`${Math.floor(t / 60) % 24}:${String(t % 60).padStart(2, "0")}`);
 const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60 ? `${m % 60}m` : ""}`.trim() : `${m}m`);
-type DayRow = { employee_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null; company?: string | null };
+type DayRow = { employee_id?: string | null; user_id?: string | null; work_date: string; punch_in: string | null; punch_out: string | null; source?: string | null; company?: string | null };
 /** Minutes late (punch-in after office start) / left early (punch-out before office end). */
 /** 30 minutes' grace: late only when punching in after office start + 30 min (then counted from office start). */
 const LATE_GRACE_MIN = 30;
@@ -84,7 +84,9 @@ const LATE_GRACE_MIN = 30;
  *  after that (after 9:30 AM) the day is a ½-day leave. From 8 Dec 2026. MAPL: plain late, no policy. */
 const LATE_HALF_DAY_AFTER = 30;
 const LATE_POLICY_FROM = "2026-12-08";
-const latePolicy = (r: DayRow) => !isMapl(r.company) && r.work_date >= LATE_POLICY_FROM;
+/** people left out of the late policy (late_policy_exempt, e.g. Anu) — filled in by the page */
+const lateExempt = new Set<string>();
+const latePolicy = (r: DayRow) => !isMapl(r.company) && r.work_date >= LATE_POLICY_FROM && !(r.user_id && lateExempt.has(r.user_id));
 const WORK_DAY_MIN = 9 * 60;
 const lateBy = (r: DayRow) => {
   if (r.source === "register" || !r.punch_in) return 0;
@@ -169,6 +171,19 @@ export default function AttendancePage() {
   const { user, profile } = useAuth();
   // everyone's attendance: admins, managers and Anu
   const isAdminView = ["admin", "manager", "super_admin"].includes(profile?.role ?? "") || canSeeAttendance(profile as any);
+  // who is left out of the late policy (TRILO_late_policy_exempt_anu.sql)
+  const { data: exemptIds } = useQuery({
+    queryKey: ["late-policy-exempt"],
+    staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const { data: ex, error } = await (supabase as any).from("late_policy_exempt").select("email");
+      if (error || !ex?.length) return [] as string[];
+      const { data: ps } = await (supabase as any).from("profiles").select("id, email").in("email", ex.map((e: any) => e.email));
+      return ((ps ?? []) as Array<{ id: string }>).map((p) => p.id);
+    },
+  });
+  lateExempt.clear();
+  for (const id of exemptIds ?? []) lateExempt.add(id);
   const isStrictAdmin = profile?.role === "admin" || profile?.role === "super_admin";
 
   const today = format(new Date(), "yyyy-MM-dd");
