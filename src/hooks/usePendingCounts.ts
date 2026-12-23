@@ -35,9 +35,9 @@ export function usePendingCounts(): Record<string, number> {
         count((s) => s.from("payment_requests").select("id", head).eq("verifier_id", me).eq("status", "pending_verification")),
         // admins: payments waiting for approval
         role === "admin" ? count((s) => s.from("payment_requests").select("id", head).eq("status", "pending")) : Promise.resolve(0),
-        // Anu: approved payments still to pay (not salary — paid with the payslip — or fixed expenses)
+        // Anu: approved payments still to pay (not salary — paid with the payslip — expense claims or fixed expenses)
         email === PAYER_EMAIL ? count((s) => s.from("payment_requests").select("id", head).eq("status", "approved").is("paid_at", null)
-          .is("fixed_expense_id", null).not("purpose", "ilike", "%salary%")) : Promise.resolve(0),
+          .is("fixed_expense_id", null).not("purpose", "ilike", "%salary%").not("purpose", "ilike", "%expense claim%")) : Promise.resolve(0),
         // Hari: overtime waiting for his approval
         email === OT_APPROVER_EMAIL ? count((s) => s.from("overtime_entries").select("id", head).is("verified_at", null).is("rejected_at", null)) : Promise.resolve(0),
         // admins / managers: leave requests waiting

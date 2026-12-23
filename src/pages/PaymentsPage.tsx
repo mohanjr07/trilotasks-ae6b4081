@@ -171,15 +171,22 @@ export default function PaymentsPage() {
   const { data: requests = [], isLoading } = useQuery({
     queryKey: ["payment-requests", user?.id, canSeeAll],
     queryFn: async () => {
-      let q = supabase
-        .from("payment_requests")
-        .select("*, requester:profiles!payment_requests_requester_id_fkey(full_name, avatar_url), project:projects(name, color)")
-        .order("created_at", { ascending: false });
-      // employees see their own requests + the ones they were asked to verify
-      if (!canSeeAll) q = q.or(`requester_id.eq.${user!.id},verifier_id.eq.${user!.id}`);
-      const { data, error } = await q;
-      if (error) throw error;
-      return (data ?? []) as unknown as PaymentRequest[];
+      // the server sends at most 1000 rows at a time → load page by page so nothing is cut off
+      const out: PaymentRequest[] = [];
+      for (let from = 0; ; from += 1000) {
+        let q = supabase
+          .from("payment_requests")
+          .select("*, requester:profiles!payment_requests_requester_id_fkey(full_name, avatar_url), project:projects(name, color)")
+          .order("created_at", { ascending: false }).order("id")
+          .range(from, from + 999);
+        // employees see their own requests + the ones they were asked to verify
+        if (!canSeeAll) q = q.or(`requester_id.eq.${user!.id},verifier_id.eq.${user!.id}`);
+        const { data, error } = await q;
+        if (error) throw error;
+        out.push(...((data ?? []) as unknown as PaymentRequest[]));
+        if (!data || data.length < 1000) break;
+      }
+      return out;
     },
     enabled: !!user,
   });
@@ -200,8 +207,8 @@ export default function PaymentsPage() {
     rejected: requests.filter((r) => r.status === "rejected").length,
   }), [requests]);
 
-  // "To pay" = approved and not yet paid — but not salary (paid when the payslip is made) or fixed expenses
-  const needsPaying = (r: PaymentRequest) => r.status === "approved" && !r.paid_at && !r.fixed_expense_id && !/\bsalary\b/i.test(r.purpose ?? "");
+  // "To pay" = approved and not yet paid — but not salary (paid when the payslip is made), expense claims or fixed expenses
+  const needsPaying = (r: PaymentRequest) => r.status === "approved" && !r.paid_at && !r.fixed_expense_id && !/\bsalary\b|expense claim/i.test(r.purpose ?? "");
   const filtered = useMemo(
     () => requests
       .filter((r) => tab === "all" || (tab === "fixed" ? !!r.fixed_expense_id : tab === "onhold" ? !!r.on_hold : r.status === tab) || (tab === "pending" && r.status === "pending_verification")
