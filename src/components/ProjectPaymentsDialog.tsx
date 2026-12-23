@@ -1,7 +1,7 @@
 // Admins: project expenses.
 //  Top: overall spend across all projects.
 //  Then every project with its own spend — open one to see its breakdown and payment logs.
-import { SUB_PROJECTS, subProjectLabel } from "@/lib/subProjects";
+import { subProjectLabel, subPathLabel, subTops, useSubProjects } from "@/lib/subProjects";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
@@ -122,7 +122,7 @@ async function exportExpensesExcel(projects: Proj[], rows: Row[], names: Record<
 
   // 3. By subproject (approved spend), per project
   const ws2 = wb.addWorksheet("By subproject");
-  const cols = [...SUB_PROJECTS.map((x) => x.label), "Not specified"];
+  const cols = [...subTops().map((x) => x.label), "Not specified"];
   head(ws2, ["Project", ...cols, "Total"]);
   const spendRows = mine.filter((r) => isSpend(r.status));
   const keyOf = (r: Row) => subProjectLabel(r.sub_project) || "Not specified";
@@ -210,9 +210,10 @@ function SummaryTiles({ t, big, poBalance }: { t: ReturnType<typeof totalsOf>; b
 
 /** Expenses tracked by subproject (Electrical, Mechanical …) across every payment request. */
 function SubProjectsView({ rows, projects, names }: { rows: Row[]; projects: Proj[]; names: Record<string, string> }) {
+  useSubProjects();   // keep the subproject list fresh
   const [openKey, setOpenKey] = useState<string | null>(null);
   const projName = (id: string | null) => (id ? projects.find((p) => p.id === id)?.name ?? "—" : "No project");
-  const groups = [...SUB_PROJECTS.map((s) => ({ key: s.key as string, label: s.label })), { key: "", label: "Not specified" }]
+  const groups = [...subTops().map((s) => ({ key: s.key as string, label: s.label })), { key: "", label: "Not specified" }]
     .map((g) => {
       const gr = rows.filter((r) => (r.sub_project ?? "") === g.key);
       return { ...g, rows: gr, t: totalsOf(gr) };
@@ -266,7 +267,7 @@ function SubProjectsView({ rows, projects, names }: { rows: Row[]; projects: Pro
 /** Approved spend of one project split by subproject. */
 function SubProjectSplit({ rows }: { rows: Row[] }) {
   const spend = rows.filter((r) => isSpend(r.status));
-  const parts = [...SUB_PROJECTS.map((s) => ({ key: s.key as string, label: s.label })), { key: "", label: "Not specified" }]
+  const parts = [...subTops().map((s) => ({ key: s.key as string, label: s.label })), { key: "", label: "Not specified" }]
     .map((s) => ({ ...s, total: sum(spend.filter((r) => (r.sub_project ?? "") === s.key)) }))
     .filter((s) => s.total > 0);
   if (!parts.length || (parts.length === 1 && parts[0].key === "")) return null;
@@ -362,7 +363,7 @@ function PaymentLogs({ rows, names, projectName, moveTo, poNumber }: { rows: Row
             return (
               <div key={r.id} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-ink-primary">{r.purpose}{r.sub_project && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary align-middle">{subProjectLabel(r.sub_project)}</span>}</p>
+                  <p className="text-sm font-semibold text-ink-primary">{r.purpose}{r.sub_project && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary align-middle">{subPathLabel(r.sub_project, (r as any).sub_category)}</span>}</p>
                   <p className="text-xs text-ink-muted">
                     {format(new Date(r.created_at), "d MMM yyyy")}{projectName ? ` · ${projectName(r.project_id)}` : ""}{isImported(r) ? " · From bank statement" : ` · Requested by ${names[r.requester_id] ?? "—"}`}
                     {r.verifier_id && r.status !== "pending_verification" ? ` · Verified by ${names[r.verifier_id] ?? "—"}` : ""}
@@ -457,6 +458,7 @@ export default function ProjectExpensesDialog({ open, onClose, projects, poOnly 
   /** employees / managers: only the Purchase Orders view (no overall spend, projects or subprojects) */
   poOnly?: boolean;
 }) {
+  useSubProjects();   // load the subproject list (labels, groups, Excel columns)
   const [openId, setOpenId] = useState<string | null>(null);
   const [viewState, setView] = useState<"projects" | "subprojects" | "po">("projects");
   const view = poOnly ? "po" : viewState;
