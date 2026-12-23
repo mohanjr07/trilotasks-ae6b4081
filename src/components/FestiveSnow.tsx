@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { isFestive, setSnowOff, snowOff } from "@/lib/festive";
 
 type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase: number; star: boolean; tw: number };
-type Ball = { x: number; y: number; vx: number; vy: number; r: number; held: boolean; trail: Array<{ x: number; y: number; t: number }> };
+type Ball = { x: number; y: number; vx: number; vy: number; r: number; held: boolean; snow?: number; lastX?: number; trail: Array<{ x: number; y: number; t: number }> };
 type Cleaner = { x: number; carried: number; cleared: number; speed: number };
 type Bit = { x: number; y: number; vx: number; vy: number; r: number; life: number };
 
@@ -193,25 +193,30 @@ export function FestiveSnow() {
 
     // ── grab & throw ──
     const onPile = (x: number, y: number) => pileAt(x) > 5 && y >= h - pileAt(x) - 8;
+    /** roll the ball along the bottom to x: it picks up ALL the snow it passes over and grows */
+    const roll = (b: Ball, x: number) => {
+      const from = Math.min(b.lastX ?? x, x) - b.r * 0.8, to = Math.max(b.lastX ?? x, x) + b.r * 0.8;
+      for (let i = colAt(from); i <= colAt(to); i++) { b.snow = (b.snow ?? 0) + pile[i]; pile[i] = 0; }
+      b.r = Math.min(70, 6 + Math.sqrt(b.snow ?? 0) * 0.8);
+      b.x = Math.max(b.r, Math.min(w - b.r, x)); b.y = h - b.r; b.lastX = x;     // keep the whole ball on screen
+    };
     const free = (el: EventTarget | null) => !(el instanceof Element && el.closest(INTERACTIVE));
     const down = (e: PointerEvent) => {
       if (still || e.button > 0 || !onPile(e.clientX, e.clientY) || !free(e.target)) return;
       e.preventDefault(); e.stopPropagation();
-      const take = Math.min(pileAt(e.clientX), 14);
-      addSnow(e.clientX, -take, 4);
-      ball = { x: e.clientX, y: e.clientY - 6, vx: 0, vy: 0, r: 5 + take * 0.5, held: true, trail: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
+      ball = { x: e.clientX, y: e.clientY - 6, vx: 0, vy: 0, r: 6, held: true, snow: 0, lastX: e.clientX, trail: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
+      roll(ball, e.clientX);
       document.documentElement.style.cursor = "grabbing";
       document.documentElement.style.userSelect = "none";
     };
     const move = (e: PointerEvent) => {
       if (ball) {
         e.preventDefault();
-        ball.x = e.clientX; ball.y = e.clientY - 6;
+        if (e.clientY >= h - maxPile - 70) roll(ball, e.clientX);      // low down: roll it along the ground
+        else { ball.x = e.clientX; ball.y = e.clientY - 6; ball.lastX = e.clientX; }
         const now = performance.now();
         ball.trail.push({ x: e.clientX, y: e.clientY, t: now });
         ball.trail = ball.trail.filter((p) => now - p.t < 90);
-        // dragging along the pile rolls up more snow
-        if (onPile(e.clientX, e.clientY) && ball.r < 18) { const take = Math.min(pileAt(e.clientX), 1.2); addSnow(e.clientX, -take, 2); ball.r += take * 0.15; }
         return;
       }
       const over = onPile(e.clientX, e.clientY) && free(e.target);
