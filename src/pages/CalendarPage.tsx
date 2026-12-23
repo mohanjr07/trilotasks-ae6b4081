@@ -36,6 +36,7 @@ export default function CalendarPage() {
   const isAdminOrManager = profile?.role === "admin" || profile?.role === "manager";
   const isAdmin = profile?.role === "admin";
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [holidayYear, setHolidayYear] = useState<"upcoming" | number>("upcoming");   // holidays list below the calendar
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [goToDate, setGoToDate] = useState("");
@@ -206,9 +207,22 @@ export default function CalendarPage() {
         <button onClick={() => setCurrentMonth(subMonths(currentMonth, 1))} className="p-2 rounded-lg hover:bg-muted text-ink-secondary">
           <ChevronLeft className="h-5 w-5" />
         </button>
-        <h2 className="font-heading text-xl font-bold text-ink-primary">
-          {format(currentMonth, "MMMM yyyy")}
-        </h2>
+        {/* month + year: pick to jump straight there */}
+        <div className="flex items-center gap-2">
+          <select aria-label="Month" value={currentMonth.getMonth()}
+            onChange={(e) => setCurrentMonth(new Date(currentMonth.getFullYear(), Number(e.target.value), 1))}
+            className="h-9 rounded-lg border border-input bg-background px-2 font-heading text-lg font-bold text-ink-primary">
+            {Array.from({ length: 12 }, (_, m) => <option key={m} value={m}>{format(new Date(2026, m, 1), "MMMM")}</option>)}
+          </select>
+          <select aria-label="Year" value={currentMonth.getFullYear()}
+            onChange={(e) => setCurrentMonth(new Date(Number(e.target.value), currentMonth.getMonth(), 1))}
+            className="h-9 rounded-lg border border-input bg-background px-2 font-heading text-lg font-bold text-ink-primary">
+            {Array.from({ length: 9 }, (_, i) => new Date().getFullYear() - 4 + i)
+              .concat(currentMonth.getFullYear())
+              .filter((y, i, a) => a.indexOf(y) === i).sort((a, b) => a - b)
+              .map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </div>
         <button onClick={() => setCurrentMonth(addMonths(currentMonth, 1))} className="p-2 rounded-lg hover:bg-muted text-ink-secondary">
           <ChevronRight className="h-5 w-5" />
         </button>
@@ -377,8 +391,16 @@ export default function CalendarPage() {
 
       {/* Upcoming Holidays Section */}
       <div className="mt-6">
-        <h3 className="font-heading text-lg font-bold text-ink-primary mb-3">Upcoming Holidays</h3>
-        <UpcomingHolidays isAdminOrManager={isAdminOrManager} />
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-heading text-lg font-bold text-ink-primary">{holidayYear === "upcoming" ? "Upcoming Holidays" : `Holidays ${holidayYear}`}</h3>
+          <select aria-label="Holidays of year" value={String(holidayYear)}
+            onChange={(e) => setHolidayYear(e.target.value === "upcoming" ? "upcoming" : Number(e.target.value))}
+            className="h-9 rounded-lg border border-input bg-background px-2 text-sm text-ink-primary">
+            <option value="upcoming">Upcoming</option>
+            {Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </div>
+        <UpcomingHolidays isAdminOrManager={isAdminOrManager} year={holidayYear} />
       </div>
 
       {/* Add Holiday Modal */}
@@ -387,16 +409,16 @@ export default function CalendarPage() {
   );
 }
 
-function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
+function UpcomingHolidays({ isAdminOrManager, year = "upcoming" }: { isAdminOrManager: boolean; year?: "upcoming" | number }) {
   const queryClient = useQueryClient();
   const { data: holidays = [], isLoading } = useQuery({
-    queryKey: ["upcoming-holidays"],
+    queryKey: ["upcoming-holidays", year],
     queryFn: async () => {
-      const { data } = await supabase.from("holidays")
-        .select("*")
-        .gte("date", format(new Date(), "yyyy-MM-dd"))
-        .order("date")
-        .limit(500);        // all upcoming holidays (the list shows 10 until "Show all")
+      let q = supabase.from("holidays").select("*");
+      q = year === "upcoming"
+        ? q.gte("date", format(new Date(), "yyyy-MM-dd"))          // all upcoming (10 shown until "Show all")
+        : q.gte("date", `${year}-01-01`).lte("date", `${year}-12-31`);   // the whole chosen year
+      const { data } = await q.order("date").limit(500);
       return data ?? [];
     },
   });
@@ -418,7 +440,7 @@ function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
 
   if (!holidays.length) return (
     <div className="text-center py-8 text-sm text-ink-muted">
-      No upcoming holidays scheduled
+      {year === "upcoming" ? "No upcoming holidays scheduled" : `No holidays in ${year}`}
     </div>
   );
 
@@ -453,7 +475,7 @@ function UpcomingHolidays({ isAdminOrManager }: { isAdminOrManager: boolean }) {
       {holidays.length > 10 && (
         <button type="button" onClick={() => setShowAll(!showAll)}
           className="w-full rounded-card border border-dashed border-border py-2.5 text-sm font-medium text-primary hover:bg-muted/40">
-          {showAll ? "Show next 10 only" : `Show all ${holidays.length} upcoming holidays`}
+          {showAll ? "Show first 10 only" : `Show all ${holidays.length} holidays`}
         </button>
       )}
     </motion.div>

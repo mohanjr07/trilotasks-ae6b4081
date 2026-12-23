@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  Fixed monthly expenses (Security salary, Office rent …) — admins and Anu.
+//  Fixed expenses (Salary, Security salary, Office rent …), monthly or yearly — admins and Anu.
 //  Keep the list here; each month click "Pay this month" → the payment appears in
 //  Payments already approved, ready to be marked paid with the receipt.
 //  (TRILO_fixed_expenses.sql)
@@ -30,7 +30,13 @@ const iconFor = (name?: string | null) => {
 };
 type Section = { id: string; name: string; sort: number };
 
-type Fixed = { id: string; name: string; category: string; section_id?: string | null; amount: number; due_day: number | null; payee: string | null; project_id: string | null; notes: string | null; active: boolean };
+type Fixed = { id: string; name: string; category: string; section_id?: string | null; frequency?: "monthly" | "yearly"; due_month?: number | null; amount: number; due_day: number | null; payee: string | null; project_id: string | null; notes: string | null; active: boolean; created_at?: string };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const isYearly = (f: Partial<Fixed>) => f.frequency === "yearly";
+/** the month a payment is stored against: monthly = that month, yearly = the due month of that year (TRILO_fixed_frequency_salary.sql) */
+const slotOf = (f: Partial<Fixed>, m: string) => (isYearly(f) ? `${m.slice(0, 4)}-${String(f.due_month ?? Number(m.slice(5, 7))).padStart(2, "0")}-01` : m.slice(0, 7) + "-01");
+/** is the item due in this month? */
+const dueIn = (f: Partial<Fixed>, m: string) => !isYearly(f) || !f.due_month || f.due_month === Number(m.slice(5, 7));
 type MonthPay = { id: string; fixed_expense_id: string; fixed_month: string; status: string; paid_at: string | null; amount: number };
 
 export default function FixedExpensesDialog({ open, onClose, projects, onOpenPayment }: {
@@ -40,6 +46,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const [month, setMonth] = useState(() => format(new Date(), "yyyy-MM-01"));
   const [edit, setEdit] = useState<Partial<Fixed> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [view, setView] = useState<"month" | "year">("month");
 
   const { data, isLoading } = useQuery({
     queryKey: ["fixed-expenses"],
@@ -93,10 +100,26 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     refresh();
     return true;
   };
-  const payFor = (id: string) => (data?.pays ?? []).find((p) => p.fixed_expense_id === id && p.fixed_month === month);
+  const payFor = (f: Fixed, m = month) => (data?.pays ?? []).find((p) => p.fixed_expense_id === f.id && p.fixed_month?.slice(0, 10) === slotOf(f, m));
   const active = items.filter((i) => i.active);
-  const monthTotal = active.reduce((t, i) => t + Number(i.amount || 0), 0);
-  const done = useMemo(() => active.filter((i) => payFor(i.id)).length, [active, data, month]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const dueNow = active.filter((i) => dueIn(i, month));
+  const monthTotal = dueNow.reduce((t, i) => t + Number(i.amount || 0), 0);
+  const yearlyCost = active.reduce((t, i) => t + Number(i.amount || 0) * (isYearly(i) ? 1 : 12), 0);
+  const done = useMemo(() => dueNow.filter((i) => payFor(i)).length, [dueNow, data, month]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // ── year view: expected vs paid per item ──
+  const year = month.slice(0, 4);
+  const yearRows = useMemo(() => items.map((f) => {
+    const pays = (data?.pays ?? []).filter((p) => p.fixed_expense_id === f.id && p.fixed_month?.startsWith(year));
+    const paid = pays.filter((p) => p.paid_at).reduce((t, p) => t + Number(p.amount || 0), 0);
+    const inPay = pays.filter((p) => !p.paid_at).reduce((t, p) => t + Number(p.amount || 0), 0);
+    // monthly items count only from the month they were added (or from January)
+    const from = f.created_at && f.created_at.slice(0, 4) === year ? Number(f.created_at.slice(5, 7)) : f.created_at && f.created_at.slice(0, 4) > year ? 13 : 1;
+    const startsIn = (i: number) => !f.created_at || `${year}-${String(i).padStart(2, "0")}` >= f.created_at.slice(0, 7);
+    const plan = isYearly(f) ? (startsIn(f.due_month ?? 12) ? 1 : 0) : Math.max(0, 13 - from);
+    const expected = f.active ? Math.max(Number(f.amount || 0) * plan, paid + inPay) : paid + inPay;
+    return { f, pays, paid, inPay, expected, pending: Math.max(0, expected - paid - inPay) };
+  }).filter((r) => r.f.active || r.pays.length), [items, data, year]);
+  const yearTot = yearRows.reduce((t, r) => ({ expected: t.expected + r.expected, paid: t.paid + r.paid, inPay: t.inPay + r.inPay, pending: t.pending + r.pending }), { expected: 0, paid: 0, inPay: 0, pending: 0 });
 
   // ── link payments already in Payments (earlier, already-paid months) ──
   type Cand = { id: string; purpose: string; amount: number; created_at: string; paid_at: string | null; status: string; fixed_expense_id: string | null };
@@ -144,7 +167,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
         if (c.fixed_expense_id || used.has(c.id)) continue;
         const sc = score(f, c);
         if (sc < 13) continue;                       // same amount AND at least one matching word
-        const m = monthOfPay(c);
+        const m = slotOf(f, monthOfPay(c));
         if (taken.has(m)) continue;
         const best = byMonth.get(m);
         if (!best || sc > best.sc) byMonth.set(m, { c, sc });
@@ -177,7 +200,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     const { data: id, error } = await sb.rpc("create_fixed_payment", { p_fixed: f.id, p_month: month });
     setBusy(null);
     if (error) { toast.error(error.message); return; }
-    toast.success(`${f.name} for ${format(new Date(month), "MMM yyyy")} added to Payments`, onOpenPayment ? { action: { label: "Open", onClick: () => onOpenPayment(String(id)) } } : undefined);
+    toast.success(`${f.name} for ${isYearly(f) ? year : format(new Date(month), "MMM yyyy")} added to Payments`, onOpenPayment ? { action: { label: "Open", onClick: () => onOpenPayment(String(id)) } } : undefined);
     refresh();
   };
   const del = async (f: Fixed) => {
@@ -189,17 +212,20 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const save = async () => {
     if (!edit) return;
     if (!edit.name?.trim()) { toast.error("Enter a name"); return; }
-    if (!(Number(edit.amount) > 0)) { toast.error("Enter the monthly amount"); return; }
+    if (!(Number(edit.amount) > 0)) { toast.error(`Enter the ${isYearly(edit) ? "yearly" : "monthly"} amount`); return; }
+    const hasFreq = items.some((i) => "frequency" in i);
+    if (isYearly(edit) && !hasFreq && items.length) { toast.error("Run TRILO_fixed_frequency_salary.sql in Supabase to add yearly items"); return; }
     const row = {
       name: edit.name.trim(), category: edit.category ?? "other", amount: Number(edit.amount),
       ...(data?.sectionsMissing ? {} : { section_id: edit.section_id || null }),
       due_day: edit.due_day ? Math.min(31, Math.max(1, Number(edit.due_day))) : null,
+      ...(hasFreq || isYearly(edit) ? { frequency: isYearly(edit) ? "yearly" : "monthly", due_month: isYearly(edit) ? Number(edit.due_month || Number(month.slice(5, 7))) : null } : {}),
       payee: edit.payee?.trim() || null, project_id: edit.project_id || null, notes: edit.notes?.trim() || null, active: edit.active ?? true,
     };
     setBusy("save");
     const { error } = edit.id ? await sb.from("fixed_expenses").update(row).eq("id", edit.id) : await sb.from("fixed_expenses").insert(row);
     setBusy(null);
-    if (error) { toast.error(error.message); return; }
+    if (error) { toast.error(/frequency|due_month/.test(error.message) ? "Run TRILO_fixed_frequency_salary.sql in Supabase to add yearly items" : error.message); return; }
     toast.success(edit.id ? "Saved" : "Fixed expense added");
     setEdit(null);
     refresh();
@@ -210,7 +236,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
       <DialogContent className="max-w-2xl max-h-[92dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><CalendarClock className="h-5 w-5" /> Fixed expenses</DialogTitle>
-          <DialogDescription>Monthly payments like security salary and office rent. Click <b>Pay this month</b> to put a month's payment in Payments (already approved).</DialogDescription>
+          <DialogDescription>Monthly or yearly payments like salary, security salary and office rent. Click <b>Pay</b> to put it in Payments (already approved).</DialogDescription>
         </DialogHeader>
 
         {isLoading ? <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-ink-muted" /></div>
@@ -218,7 +244,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
         : link ? (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-sm text-ink-secondary">Link a payment already in Payments to <b className="text-ink-primary">{link.name}</b> for <b className="text-ink-primary">{format(new Date(month), "MMMM yyyy")}</b></p>
+              <p className="text-sm text-ink-secondary">Link a payment already in Payments to <b className="text-ink-primary">{link.name}</b> for <b className="text-ink-primary">{isYearly(link) ? `${year} (yearly)` : format(new Date(month), "MMMM yyyy")}</b></p>
               <Button size="sm" variant="ghost" onClick={() => { setLink(null); setLinkQ(""); }}>Back</Button>
             </div>
             <Input autoFocus value={linkQ} onChange={(e) => setLinkQ(e.target.value)} placeholder="Search payments — name, amount…" className="h-9" />
@@ -231,7 +257,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                 .slice(0, 80)
                 .map(({ c, sc }) => (
                   <button key={c.id} type="button" disabled={busy === c.id}
-                    onClick={async () => { setBusy(c.id); try { await linkOne(link, c, month); toast.success("Linked"); setLink(null); setLinkQ(""); refresh(); qc.invalidateQueries({ queryKey: ["fixed-candidates"] }); } catch (e: any) { toast.error(e.message); } finally { setBusy(null); } }}
+                    onClick={async () => { setBusy(c.id); try { await linkOne(link, c, slotOf(link, month)); toast.success("Linked"); setLink(null); setLinkQ(""); refresh(); qc.invalidateQueries({ queryKey: ["fixed-candidates"] }); } catch (e: any) { toast.error(e.message); } finally { setBusy(null); } }}
                     className="flex w-full items-center gap-3 p-3 text-left hover:bg-muted/50">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-ink-primary">{c.purpose}{sc >= 10 && <span className="ml-2 rounded-full bg-success/15 px-1.5 text-[10px] font-semibold text-success">same amount</span>}</p>
@@ -242,7 +268,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                   </button>
                 ))}
             </div>
-            <p className="text-[11px] text-ink-muted">Best matches first (same amount, similar name). Linking doesn't change the payment — it just counts it as this month's {link.name}.</p>
+            <p className="text-[11px] text-ink-muted">Best matches first (same amount, similar name). Linking doesn't change the payment — it just counts it as {isYearly(link) ? "this year's" : "this month's"} {link.name}.</p>
           </div>
         ) : matchOpen ? (
           <div className="space-y-3">
@@ -259,7 +285,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                     <input type="checkbox" className="h-4 w-4 accent-primary" checked={picked[x.key] ?? true} onChange={(e) => setPicked({ ...picked, [x.key]: e.target.checked })} />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-ink-primary">{x.c.purpose}</p>
-                      <p className="text-[11px] text-ink-muted">→ <b>{x.f.name}</b> · {format(new Date(x.month), "MMM yyyy")} · {x.c.paid_at ? `paid ${format(new Date(x.c.paid_at), "d MMM yyyy")}` : x.c.status.replace("_", " ")}</p>
+                      <p className="text-[11px] text-ink-muted">→ <b>{x.f.name}</b> · {isYearly(x.f) ? x.month.slice(0, 4) : format(new Date(x.month), "MMM yyyy")} · {x.c.paid_at ? `paid ${format(new Date(x.c.paid_at), "d MMM yyyy")}` : x.c.status.replace("_", " ")}</p>
                     </div>
                     <span className="shrink-0 font-semibold tabular-nums">{inr(Number(x.c.amount))}</span>
                   </label>
@@ -355,10 +381,29 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
             <label className="block text-xs font-medium text-ink-secondary">Name *
               <Input value={edit.name ?? ""} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder="e.g. Office rent – Chennai" className="mt-1 h-9" />
             </label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block text-xs font-medium text-ink-secondary">Monthly amount (₹) *
+            <div>
+              <p className="mb-1 text-xs font-medium text-ink-secondary">Repeats</p>
+              <div className="inline-flex rounded-lg border border-border p-0.5">
+                {(["monthly", "yearly"] as const).map((fq) => (
+                  <button key={fq} type="button" onClick={() => setEdit({ ...edit, frequency: fq, due_month: fq === "yearly" ? edit.due_month ?? Number(month.slice(5, 7)) : null })}
+                    className={`rounded-md px-4 py-1.5 text-sm font-medium ${(edit.frequency ?? "monthly") === fq ? "bg-primary text-primary-foreground" : "text-ink-secondary hover:bg-muted"}`}>
+                    {fq === "monthly" ? "Monthly" : "Yearly"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className={`grid gap-3 ${isYearly(edit) ? "grid-cols-3" : "grid-cols-2"}`}>
+              <label className="block text-xs font-medium text-ink-secondary">{isYearly(edit) ? "Yearly" : "Monthly"} amount (₹) *
                 <Input type="number" inputMode="decimal" min={0} value={edit.amount ?? ""} onChange={(e) => setEdit({ ...edit, amount: e.target.value as any })} className="mt-1 h-9" />
               </label>
+              {isYearly(edit) && (
+                <label className="block text-xs font-medium text-ink-secondary">Due month
+                  <select value={edit.due_month ?? Number(month.slice(5, 7))} onChange={(e) => setEdit({ ...edit, due_month: Number(e.target.value) })}
+                    className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
+                    {MONTHS.map((mn, i) => <option key={mn} value={i + 1}>{mn}</option>)}
+                  </select>
+                </label>
+              )}
               <label className="block text-xs font-medium text-ink-secondary">Due on day (1–31)
                 <Input type="number" min={1} max={31} value={edit.due_day ?? ""} onChange={(e) => setEdit({ ...edit, due_day: e.target.value as any })} placeholder="e.g. 5" className="mt-1 h-9" />
               </label>
@@ -390,12 +435,18 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center rounded-lg border border-border">
-                <button type="button" className="p-2 text-ink-muted hover:text-ink-primary" onClick={() => setMonth(format(addMonths(new Date(month), -1), "yyyy-MM-01"))} aria-label="Previous month"><ChevronLeft className="h-4 w-4" /></button>
-                <span className="min-w-[110px] text-center text-sm font-semibold text-ink-primary">{format(new Date(month), "MMMM yyyy")}</span>
-                <button type="button" className="p-2 text-ink-muted hover:text-ink-primary" onClick={() => setMonth(format(addMonths(new Date(month), 1), "yyyy-MM-01"))} aria-label="Next month"><ChevronRight className="h-4 w-4" /></button>
+              <div className="inline-flex rounded-lg border border-border p-0.5">
+                {(["month", "year"] as const).map((v) => (
+                  <button key={v} type="button" onClick={() => setView(v)}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold ${view === v ? "bg-primary text-primary-foreground" : "text-ink-secondary hover:bg-muted"}`}>{v === "month" ? "Monthly" : "Yearly"}</button>
+                ))}
               </div>
-              <span className="text-xs text-ink-muted">{done} of {active.length} in Payments · {inr(monthTotal)} a month</span>
+              <div className="inline-flex items-center rounded-lg border border-border">
+                <button type="button" className="p-2 text-ink-muted hover:text-ink-primary" onClick={() => setMonth(format(addMonths(new Date(month), view === "year" ? -12 : -1), "yyyy-MM-01"))} aria-label="Previous"><ChevronLeft className="h-4 w-4" /></button>
+                <span className="min-w-[110px] text-center text-sm font-semibold text-ink-primary">{view === "year" ? year : format(new Date(month), "MMMM yyyy")}</span>
+                <button type="button" className="p-2 text-ink-muted hover:text-ink-primary" onClick={() => setMonth(format(addMonths(new Date(month), view === "year" ? 12 : 1), "yyyy-MM-01"))} aria-label="Next"><ChevronRight className="h-4 w-4" /></button>
+              </div>
+              <span className="text-xs text-ink-muted">{view === "year" ? `${inr(yearlyCost)} a year` : `${done} of ${dueNow.length} in Payments · ${inr(monthTotal)} this month`}</span>
               <div className="ml-auto flex gap-2">
                 {items.length > 0 && <Button size="sm" variant="outline" onClick={() => setMatchOpen(true)}>Map earlier payments</Button>}
                 {!data?.sectionsMissing && <Button size="sm" variant="outline" onClick={() => setManage(!manage)}>{manage ? "Done" : "Sections"}</Button>}
@@ -441,14 +492,54 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
             )}
 
             {items.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-ink-muted">No fixed expenses yet. Add Security salary and Office rent to start.</p>
+              <p className="rounded-lg border border-dashed border-border py-8 text-center text-sm text-ink-muted">No fixed expenses yet. Add Salary, Security salary and Office rent to start.</p>
+            ) : view === "year" ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[["Expected", yearTot.expected, "text-ink-primary"], ["Paid", yearTot.paid, "text-success"], ["In Payments · to pay", yearTot.inPay, "text-warning"], ["Not raised yet", yearTot.pending, "text-destructive"]].map(([l, v, c]) => (
+                    <div key={l as string} className="rounded-xl border border-border p-3">
+                      <p className="text-[11px] text-ink-muted">{l}</p>
+                      <p className={`text-lg font-bold tabular-nums ${c}`}>{inr(v as number)}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="divide-y divide-border rounded-xl border border-border">
+                  {yearRows.map(({ f, pays, paid, inPay, expected, pending }) => (
+                    <div key={f.id} className={`p-3 ${f.active ? "" : "opacity-60"}`}>
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                        <p className="min-w-0 flex-1 font-medium text-ink-primary">{f.name}
+                          <span className="ml-2 text-[11px] font-normal text-ink-muted">{[sectionName(f.section_id), isYearly(f) ? `Yearly · due ${MONTHS[(f.due_month ?? 1) - 1]}` : "Monthly"].filter(Boolean).join(" · ")}</span></p>
+                        <span className="text-xs tabular-nums text-ink-muted">Expected <b className="text-ink-primary">{inr(expected)}</b></span>
+                        <span className="text-xs tabular-nums text-success">Paid {inr(paid)}</span>
+                        {inPay > 0 && <span className="text-xs tabular-nums text-warning">To pay {inr(inPay)}</span>}
+                        {pending > 0 && <span className="text-xs tabular-nums text-destructive">Pending {inr(pending)}</span>}
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {MONTHS.map((mn, i) => {
+                          const m = `${year}-${String(i + 1).padStart(2, "0")}-01`;
+                          const due = dueIn(f, m);
+                          const p = pays.find((x) => x.fixed_month?.slice(0, 10) === m);
+                          return (
+                            <button key={mn} type="button" disabled={!due && !p} title={`${mn}: ${p ? (p.paid_at ? "paid" : "in Payments, to pay") : due ? "not raised" : "not due"}`}
+                              onClick={() => { setMonth(m); setView("month"); }}
+                              className={`h-6 w-9 rounded text-[10px] font-semibold ${p ? (p.paid_at ? "bg-success/20 text-success" : "bg-warning/20 text-warning") : due ? "border border-border text-ink-muted hover:bg-muted" : "text-ink-muted/40"}`}>
+                              {mn.slice(0, 3)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] text-ink-muted">Green = paid, amber = in Payments to pay, outlined = not raised yet. Click a month to open it.</p>
+              </div>
             ) : (
               <div className="space-y-4">
                 {[...sections.map((x) => ({ id: x.id as string | null, name: x.name })), { id: null as string | null, name: data?.sectionsMissing ? "" : "No section" }].map((sec) => {
                   const list = data?.sectionsMissing ? items : items.filter((f) => (f.section_id ?? null) === sec.id);
                   if (!list.length || (data?.sectionsMissing && sec.id !== null)) return null;
                   const SecIcon = iconFor(sec.name);
-                  const secTotal = list.filter((f) => f.active).reduce((t, f) => t + Number(f.amount || 0), 0);
+                  const secTotal = list.filter((f) => f.active && dueIn(f, month)).reduce((t, f) => t + Number(f.amount || 0), 0);
                   return (
                     <div key={sec.id ?? "none"}>
                       {sec.name && (
@@ -469,7 +560,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                                 <button type="button" onClick={() => setRenaming({ id: sec.id!, name: sec.name })} title="Rename this section"
                                   className="rounded p-1 text-ink-muted hover:bg-muted hover:text-ink-primary" aria-label="Rename section"><Pencil className="h-3.5 w-3.5" /></button>
                               )}
-                              <span className="text-xs text-ink-muted">{list.length} · {inr(secTotal)} a month</span>
+                              <span className="text-xs text-ink-muted">{list.length} · {inr(secTotal)} this month</span>
                             </>
                           )}
                         </div>
@@ -477,29 +568,32 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                       <div className="divide-y divide-border rounded-xl border border-border">
                         {list.map((f) => {
                           const c = { label: sectionName(f.section_id) ?? FIXED_CATEGORIES.find((x) => x.key === f.category)?.label ?? "", icon: iconFor(sectionName(f.section_id) ?? f.category) };
-                  const p = payFor(f.id);
+                  const p = payFor(f);
+                  const due = dueIn(f, month);
                   return (
-                    <div key={f.id} className={`flex flex-wrap items-center gap-3 p-3 ${f.active ? "" : "opacity-60"}`}>
+                    <div key={f.id} className={`flex flex-wrap items-center gap-3 p-3 ${f.active && (due || p) ? "" : "opacity-60"}`}>
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-light text-primary"><c.icon className="h-4 w-4" /></span>
                       <div className="min-w-0 flex-1">
                         <p className="font-medium text-ink-primary">{f.name}{!f.active && <span className="ml-2 text-[11px] text-ink-muted">(stopped)</span>}</p>
-                        <p className="text-xs text-ink-muted">{[c.label, f.payee, f.due_day ? `due on the ${ordinal(f.due_day)}` : null].filter(Boolean).join(" · ")}</p>
+                        <p className="text-xs text-ink-muted">{[c.label, isYearly(f) ? `Yearly · ${MONTHS[(f.due_month ?? 1) - 1]}` : null, f.payee, f.due_day ? `due on the ${ordinal(f.due_day)}` : null].filter(Boolean).join(" · ")}</p>
                       </div>
                       <span className="font-semibold tabular-nums text-ink-primary">{inr(Number(f.amount))}</span>
                       {p ? (
                         <span className="inline-flex items-center gap-0.5">
                           <button type="button" onClick={() => onOpenPayment?.(p.id)}
                             className={`rounded-full px-2.5 py-1 text-xs font-semibold ${p.paid_at ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
-                            {p.paid_at ? "Paid ✓" : "In Payments · to pay"}
+                            {p.paid_at ? (isYearly(f) ? `Paid for ${year} ✓` : "Paid ✓") : "In Payments · to pay"}
                           </button>
                           <button type="button" onClick={() => unlink(p.id)} title="Unlink this payment from the month" aria-label="Unlink"
                             className="rounded p-1 text-ink-muted hover:text-destructive"><X className="h-3.5 w-3.5" /></button>
                         </span>
+                      ) : !due ? (
+                        <span className="rounded-full bg-muted px-2.5 py-1 text-xs text-ink-muted">Due in {MONTHS[(f.due_month ?? 1) - 1]}</span>
                       ) : (
                         <span className="inline-flex flex-wrap gap-1.5">
                           {f.active && (
                             <Button size="sm" variant="outline" className="h-8" disabled={busy === f.id} onClick={() => payNow(f)}>
-                              {busy === f.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />} Pay this month
+                              {busy === f.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />} {isYearly(f) ? "Pay this year" : "Pay this month"}
                             </Button>
                           )}
                           <Button size="sm" variant="ghost" className="h-8 text-xs text-primary" onClick={() => setLink(f)} title="Already paid? Pick that payment from Payments">Link paid one</Button>
