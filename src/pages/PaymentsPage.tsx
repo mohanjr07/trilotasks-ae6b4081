@@ -200,10 +200,12 @@ export default function PaymentsPage() {
     rejected: requests.filter((r) => r.status === "rejected").length,
   }), [requests]);
 
+  // "To pay" = approved and not yet paid — but not salary (paid when the payslip is made) or fixed expenses
+  const needsPaying = (r: PaymentRequest) => r.status === "approved" && !r.paid_at && !r.fixed_expense_id && !/\bsalary\b/i.test(r.purpose ?? "");
   const filtered = useMemo(
     () => requests
       .filter((r) => tab === "all" || (tab === "fixed" ? !!r.fixed_expense_id : tab === "onhold" ? !!r.on_hold : r.status === tab) || (tab === "pending" && r.status === "pending_verification")
-        || (tab === "topay" && r.status === "approved" && !r.paid_at))
+        || (tab === "topay" && needsPaying(r)))
       .filter((r) => accountFilter === "all" || (accountFilter === "none" ? !!r.paid_at && !r.paid_from : r.paid_from === accountFilter)),
     [requests, tab, accountFilter]
   );
@@ -363,7 +365,7 @@ export default function PaymentsPage() {
     { key: "rejected" as const, label: "Rejected" },
     ...(requests.some((r) => r.on_hold) || isAdmin ? [{ key: "onhold" as const, label: `On hold (${requests.filter((r) => r.on_hold).length})` }] : []),
     ...(isPayer || isAdmin || isAccountant
-      ? [{ key: "topay" as const, label: `To pay (${requests.filter((r) => r.status === "approved" && !r.paid_at).length})` }] : []),
+      ? [{ key: "topay" as const, label: `To pay (${requests.filter(needsPaying).length})` }] : []),
     ...((isPayer || isAdmin) && requests.some((r) => r.fixed_expense_id)
       ? [{ key: "fixed" as const, label: `Fixed (${requests.filter((r) => r.fixed_expense_id).length})` }] : []),
   ];
