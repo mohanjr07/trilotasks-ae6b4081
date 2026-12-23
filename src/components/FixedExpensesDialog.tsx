@@ -114,13 +114,14 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
   const dueNow = active.filter((i) => dueIn(i, month));
   const monthTotal = dueNow.reduce((t, i) => t + amountFor(i, month), 0);
   const yearlyCost = active.reduce((t, i) => t + (isSlips(i) ? slipYear(month.slice(0, 4)) : Number(i.amount || 0) * (isYearly(i) ? 1 : 12)), 0);
-  const done = useMemo(() => dueNow.filter((i) => payFor(i)).length, [dueNow, data, month]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const done = useMemo(() => dueNow.filter((i) => (isSlips(i) ? !!slips(month) : payFor(i))).length, [dueNow, data, month]);   // eslint-disable-line react-hooks/exhaustive-deps
   // ── year view: expected vs paid per item ──
   const year = month.slice(0, 4);
   const yearRows = useMemo(() => items.map((f) => {
     const pays = (data?.pays ?? []).filter((p) => p.fixed_expense_id === f.id && p.fixed_month?.startsWith(year));
-    const paid = pays.filter((p) => p.paid_at).reduce((t, p) => t + Number(p.amount || 0), 0);
-    const inPay = pays.filter((p) => !p.paid_at).reduce((t, p) => t + Number(p.amount || 0), 0);
+    // salary from payslips: a month with payslips counts as paid — linked automatically, nothing to raise
+    const paid = isSlips(f) ? slipYear(year) : pays.filter((p) => p.paid_at).reduce((t, p) => t + Number(p.amount || 0), 0);
+    const inPay = isSlips(f) ? 0 : pays.filter((p) => !p.paid_at).reduce((t, p) => t + Number(p.amount || 0), 0);
     // monthly items count only from the month they were added (or from January)
     const from = f.created_at && f.created_at.slice(0, 4) === year ? Number(f.created_at.slice(5, 7)) : f.created_at && f.created_at.slice(0, 4) > year ? 13 : 1;
     const startsIn = (i: number) => !f.created_at || `${year}-${String(i).padStart(2, "0")}` >= f.created_at.slice(0, 7);
@@ -169,7 +170,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
     if (!matchOpen) return [] as Array<{ key: string; f: Fixed; c: Cand; month: string }>;
     const out: Array<{ key: string; f: Fixed; c: Cand; month: string }> = [];
     const used = new Set<string>();
-    for (const f of items) {
+    for (const f of items.filter((x) => !isSlips(x))) {
       const taken = new Set((data?.pays ?? []).filter((p) => p.fixed_expense_id === f.id).map((p) => p.fixed_month));
       const byMonth = new Map<string, { c: Cand; sc: number }>();
       for (const c of cands) {
@@ -250,19 +251,16 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
       <div className="basis-full pl-12">
         <div className="overflow-hidden rounded-lg border border-border">
           <div className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 bg-muted/50 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
-            <span>Month</span><span className="text-right">Payslips</span><span className="text-right">Total salary</span><span className="text-right">Payment</span>
+            <span>Month</span><span className="text-right">Payslips</span><span className="text-right">Total salary</span><span className="text-right">Status</span>
           </div>
           {shown.map(([m, v]) => {
-            const p = payFor(f, m);
             return (
               <button key={m} type="button" onClick={() => setMonth(m)} title="Open this month"
                 className={`grid w-full grid-cols-[1fr_auto_auto_auto] items-center gap-x-4 border-t border-border px-3 py-1.5 text-left text-sm hover:bg-muted/40 ${m === month ? "bg-primary/5" : ""}`}>
                 <span className="font-medium text-ink-primary">{format(new Date(m + "T00:00:00"), "MMMM yyyy")}</span>
                 <span className="text-right tabular-nums text-ink-muted">{v.slips}</span>
                 <span className="text-right font-semibold tabular-nums text-ink-primary">{inr(v.total)}</span>
-                <span className={`justify-self-end rounded-full px-2 py-0.5 text-[11px] font-semibold ${p ? (p.paid_at ? "bg-success/15 text-success" : "bg-warning/15 text-warning") : "bg-muted text-ink-muted"}`}>
-                  {p ? (p.paid_at ? `Paid ${inr(Number(p.amount))}` : "To pay") : "Not in Payments"}
-                </span>
+                <span className="justify-self-end rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-semibold text-success">Paid ✓</span>
               </button>
             );
           })}
@@ -570,7 +568,7 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                         {MONTHS.map((mn, i) => {
                           const m = `${year}-${String(i + 1).padStart(2, "0")}-01`;
                           const due = dueIn(f, m);
-                          const p = pays.find((x) => x.fixed_month?.slice(0, 10) === m);
+                          const p = isSlips(f) ? (slips(m) ? ({ paid_at: m } as MonthPay) : undefined) : pays.find((x) => x.fixed_month?.slice(0, 10) === m);
                           return (
                             <button key={mn} type="button" disabled={!due && !p} title={`${mn}: ${p ? (p.paid_at ? "paid" : "in Payments, to pay") : due ? "not raised" : "not due"}`}
                               onClick={() => { setMonth(m); setView("month"); }}
@@ -632,7 +630,12 @@ export default function FixedExpensesDialog({ open, onClose, projects, onOpenPay
                           : [c.label, isYearly(f) ? `Yearly · ${MONTHS[(f.due_month ?? 1) - 1]}` : null, f.payee, f.due_day ? `due on the ${ordinal(f.due_day)}` : null].filter(Boolean).join(" · ")}</p>
                       </div>
                       <span className="font-semibold tabular-nums text-ink-primary">{isSlips(f) && !slips(month) ? "—" : inr(amountFor(f, month))}</span>
-                      {p ? (
+                      {isSlips(f) ? (
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${slips(month) ? "bg-success/15 text-success" : "bg-muted text-ink-muted"}`}
+                          title="Linked automatically with the Payslips page">
+                          {slips(month) ? "Paid ✓ · payslips" : "Waiting for payslips"}
+                        </span>
+                      ) : p ? (
                         <span className="inline-flex items-center gap-0.5">
                           <button type="button" onClick={() => onOpenPayment?.(p.id)}
                             className={`rounded-full px-2.5 py-1 text-xs font-semibold ${p.paid_at ? "bg-success/15 text-success" : "bg-warning/15 text-warning"}`}>
