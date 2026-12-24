@@ -197,7 +197,7 @@ export default function PayslipsPage() {
 }
 
 // ── the slip itself (same layout as the Trilo payslip) ───────────────────────
-export function PayslipSheet({ s }: { s: Pick<Payslip, "pay_date" | "employee_name" | "employee_code" | "position" | "date_of_joining" | "pan_number" | "account_number" | "ifsc_code" | "earnings" | "deductions"> }) {
+export function PayslipSheet({ s }: { s: Pick<Payslip, "pay_date" | "pay_month" | "employee_name" | "employee_code" | "position" | "date_of_joining" | "pan_number" | "account_number" | "ifsc_code" | "earnings" | "deductions"> }) {
   const te = sumLines(s.earnings), td = sumLines(s.deductions);
   const grad = "linear-gradient(90deg, #2c4bb5 0%, #8a2bd8 60%, #d61fbf 100%)";
   const row = (label: string, value: string, bold = false) => (
@@ -215,13 +215,16 @@ export function PayslipSheet({ s }: { s: Pick<Payslip, "pay_date" | "employee_na
       <div style={{ padding: "60px 64px 34px" }}>
         <img src={payslipLogo} alt="Trilo Automation" style={{ width: 175, height: "auto", display: "block", marginBottom: 44 }} />
         <div style={{ fontSize: 12, lineHeight: "22px" }}>
-          {[["Pay Period", dmy(s.pay_date)], ["Employee Name", s.employee_name], ["Employee ID", s.employee_code ?? ""], ["Position", s.position ?? ""]].map(([k, v]) => (
+          {[["Salary Month", s.pay_month ? format(new Date(s.pay_month.slice(0, 10) + "T00:00:00"), "MMMM yyyy") : ""], ["Pay Date", dmy(s.pay_date)], ["Employee Name", s.employee_name], ["Employee ID", s.employee_code ?? ""], ["Position", s.position ?? ""]].map(([k, v]) => (
             <div key={k} style={{ display: "grid", gridTemplateColumns: "130px 22px 1fr" }}><span>{k}</span><span>:</span><span>{v}</span></div>
           ))}
         </div>
       </div>
       <div style={{ background: "#f3f3f3", padding: "36px 52px 90px" }}>
         <p style={{ textAlign: "center", fontSize: 22, fontWeight: 600, letterSpacing: 2, margin: "0 0 26px" }}>EMPLOYEE&nbsp;&nbsp;PAYSLIP</p>
+        {s.pay_month && <p style={{ textAlign: "center", fontSize: 14, fontWeight: 600, letterSpacing: 1, margin: "-16px 0 22px", color: "#4b3cc4" }}>
+          {format(new Date(s.pay_month.slice(0, 10) + "T00:00:00"), "MMMM yyyy").toUpperCase()}
+        </p>}
         <div style={{ border: "2px solid #111", borderRadius: 10, background: "linear-gradient(180deg,#e2e2e2,#f7f7f7)", padding: "22px 24px 44px" }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 40, fontSize: 13 }}>
             <div>
@@ -397,7 +400,7 @@ function PayslipEditor({ slip, people, onClose }: { slip: Payslip | "new" | null
           <div className="overflow-x-auto rounded-lg border border-border bg-neutral-200 p-2">
             <div style={{ width: 794 }}>
               <PayslipSheet s={{
-                pay_date: payDate || null, employee_name: people.find((x) => x.id === userId)?.full_name ?? (slip !== "new" && slip ? slip.employee_name : "—"),
+                pay_month: month ? `${month}-01` : "", pay_date: payDate || null, employee_name: people.find((x) => x.id === userId)?.full_name ?? (slip !== "new" && slip ? slip.employee_name : "—"),
                 employee_code: code.trim() || null, position: position.trim() || null, date_of_joining: doj || null,
                 pan_number: pan.trim().toUpperCase() || null, account_number: acc.trim() || null, ifsc_code: ifsc.trim().toUpperCase() || null,
                 earnings: earn.filter((x) => x.label.trim()), deductions: ded.filter((x) => x.label.trim()),
