@@ -6,6 +6,7 @@
 //    and Date of Joining come from the profile; PAN / Account / IFSC are remembered per
 //    employee. Totals are worked out automatically.
 // ─────────────────────────────────────────────────────────────────────────────
+import { PAYROLL_VIEWER_EMAILS } from "@/lib/payslipsAccess";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -51,7 +52,8 @@ export default function PayslipsPage() {
   const email = (profile?.email ?? "").toLowerCase();
   const isEditor = PAYROLL_EDITOR_EMAILS.includes(email);
   const isAdmin = profile?.role === "admin" || profile?.role === "super_admin";
-  const seeAll = isEditor || isAdmin;
+  const isViewer = PAYROLL_VIEWER_EMAILS.includes(email);     // Saravanan, Jai: see everyone's payslips
+  const seeAll = isEditor || isAdmin || isViewer;
 
   const [personFilter, setPersonFilter] = useState("all");
   const [yearFilter, setYearFilter] = useState("all");
@@ -114,7 +116,7 @@ export default function PayslipsPage() {
           <h1 className="font-heading text-xl sm:text-[28px] font-bold text-ink-primary">Payslips</h1>
           <p className="text-sm text-ink-muted mt-0.5">
             {isEditor ? "Create and edit payslips — each person can view and download their own."
-              : isAdmin ? "Everyone's payslips." : "Your payslips — view and download as PDF."}
+              : isAdmin || isViewer ? "Everyone's payslips." : "Your payslips — view and download as PDF."}
           </p>
         </div>
         {isEditor && <Button className="gap-1.5" onClick={() => setEdit("new")}><Plus className="h-4 w-4" /> New payslip</Button>}

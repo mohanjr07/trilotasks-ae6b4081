@@ -7,6 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
 export const PAYROLL_EDITOR_EMAIL = "anu@triloautomation.com";
+/** can see everyone's payslips (view / download only), even before payslips are switched on for all */
+export const PAYROLL_VIEWER_EMAILS = ["saravanan@triloautomation.com", "jaihm@triloautomation.com"];
 
 export function usePayslipsLive() {
   return useQuery({
@@ -23,6 +25,7 @@ export function usePayslipsLive() {
 /** Can this person see the Payslips section right now? */
 export function useCanSeePayslips(email?: string | null) {
   const { data: live = false, isLoading } = usePayslipsLive();
-  const isEditor = (email ?? "").toLowerCase() === PAYROLL_EDITOR_EMAIL;
+  const e = (email ?? "").toLowerCase();
+  const isEditor = e === PAYROLL_EDITOR_EMAIL || PAYROLL_VIEWER_EMAILS.includes(e);
   return { allowed: isEditor || live, isLoading: !isEditor && isLoading };
 }
