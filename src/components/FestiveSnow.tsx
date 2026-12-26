@@ -132,7 +132,7 @@ export function FestiveSnow() {
     const rockets: Rocket[] = []; let sparks: Spark[] = [];
     const fireworks = (isDark: boolean) => {
       if (still || mix <= 0) return;
-      if (Math.random() < mix * 0.016 && rockets.length < 4)
+      if (Math.random() < mix * 0.024 && rockets.length < 5)
         rockets.push({ x: w * (0.12 + Math.random() * 0.76), y: h, vy: -(7 + Math.random() * 3.5) * Math.sqrt(h / 900), ty: h * (0.1 + Math.random() * 0.35), hue: Math.floor(Math.random() * 360) });
       ctx.save();
       if (isDark) ctx.globalCompositeOperation = "lighter";
@@ -142,10 +142,10 @@ export function FestiveSnow() {
         ctx.beginPath(); ctx.moveTo(r.x, r.y); ctx.lineTo(r.x, r.y - r.vy * 3);
         ctx.strokeStyle = `hsla(${r.hue},90%,${isDark ? 75 : 50}%,0.9)`; ctx.lineWidth = 2; ctx.stroke();
         if (r.y <= r.ty || r.vy >= -0.8) {
-          const n = 46 + Math.floor(Math.random() * 20), big = 1.6 + Math.random() * 1.6;
+          const n = 60 + Math.floor(Math.random() * 30), big = 2.2 + Math.random() * 2.2;
           for (let k = 0; k < n; k++) {
             const a = (k / n) * Math.PI * 2 + Math.random() * 0.2, sp = big * (0.6 + Math.random() * 0.6);
-            sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 0.011 + Math.random() * 0.01, hue: (r.hue + (Math.random() < 0.25 ? 40 : 0)) % 360, r: 1.2 + Math.random() * 1.2 });
+            sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 0.011 + Math.random() * 0.01, hue: (r.hue + (Math.random() < 0.25 ? 40 : 0)) % 360, r: 1.6 + Math.random() * 1.6 });
           }
           rockets.splice(i, 1);
         }
@@ -154,8 +154,12 @@ export function FestiveSnow() {
       sparks = sparks.filter((p) => p.life > 0);
       for (const p of sparks) {
         p.vx *= 0.985; p.vy = p.vy * 0.985 + 0.035; p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+        if (isDark) {                                                   // soft glow around each spark
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 3, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${p.hue},95%,60%,${Math.max(0, p.life) * 0.12})`; ctx.fill();
+        }
         ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fillStyle = `hsla(${p.hue},95%,${isDark ? 65 : 48}%,${Math.max(0, p.life)})`; ctx.fill();
+        ctx.fillStyle = `hsla(${p.hue},95%,${isDark ? 68 : 48}%,${Math.max(0, p.life)})`; ctx.fill();
       }
       ctx.restore();
     };
