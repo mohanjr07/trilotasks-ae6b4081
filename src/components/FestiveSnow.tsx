@@ -7,9 +7,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Shovel, Snowflake } from "lucide-react";
 import { toast } from "sonner";
-import { isFestive, setSnowOff, snowOff } from "@/lib/festive";
+import { festiveToday, isFestive, newYear, newYearMix, setSnowOff, snowOff } from "@/lib/festive";
 
-type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase: number; star: boolean; tw: number };
+type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase: number; star: boolean; tw: number; gold?: boolean };
+type Rocket = { x: number; y: number; vy: number; ty: number; hue: number };
+type Spark = { x: number; y: number; vx: number; vy: number; life: number; decay: number; hue: number; r: number };
 type Ball = { x: number; y: number; vx: number; vy: number; r: number; held: boolean; snow?: number; lastX?: number; trail: Array<{ x: number; y: number; t: number }> };
 /** a snowman being built: up to 3 balls stacked at x (bottom first) */
 type Stack = { x: number; balls: number[] };
@@ -80,11 +82,12 @@ export function FestiveSnow() {
       ctx.beginPath(); ctx.arc(-5, -55, 2.4, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     };
+    const mix = newYearMix();
     let hinted = false; try { hinted = localStorage.getItem(HINT_KEY) === "1"; } catch { /* ignore */ }
 
     const make = (y?: number): Flake => {
-      const star = Math.random() < 0.2;
-      return { x: Math.random() * w, y: y ?? Math.random() * h, r: star ? 0.6 + Math.random() * 0.9 : 1.2 + Math.random() * 2.3,
+      const star = Math.random() < 0.2 + 0.25 * mix;               // more stars, fewer flakes towards New Year
+      return { gold: star && Math.random() < mix, x: Math.random() * w, y: y ?? Math.random() * h, r: star ? 0.6 + Math.random() * 0.9 : 1.2 + Math.random() * 2.3,
         vy: star ? 0 : 0.3 + Math.random() * 0.7, sway: 0.3 + Math.random() * 0.8, phase: Math.random() * Math.PI * 2, star, tw: 0.5 + Math.random() * 1.5 };
     };
     const resize = () => {
@@ -100,7 +103,7 @@ export function FestiveSnow() {
         const p1 = Math.random() * 6, p2 = Math.random() * 6;
         for (let i = 0; i < pile.length; i++) pile[i] = maxPile * (0.32 + 0.12 * Math.sin(i / 23 + p1) + 0.08 * Math.sin(i / 7.3 + p2));
       }
-      const n = Math.min(SNOW.max, Math.round((w * h) / SNOW.areaPerFlake));   // medium snowfall
+      const n = Math.min(SNOW.max, Math.round(((w * h) / SNOW.areaPerFlake) * (1 - 0.7 * mix)));   // medium snowfall, fading towards New Year
       flakes = Array.from({ length: n }, () => make());
     };
     const colAt = (x: number) => Math.max(0, Math.min(pile.length - 1, Math.round(x / COL)));
@@ -125,6 +128,37 @@ export function FestiveSnow() {
       }
     };
     const dark = () => document.documentElement.classList.contains("dark");
+    // ── New Year fireworks (more of them every day after Christmas) ──
+    const rockets: Rocket[] = []; let sparks: Spark[] = [];
+    const fireworks = (isDark: boolean) => {
+      if (still || mix <= 0) return;
+      if (Math.random() < mix * 0.016 && rockets.length < 4)
+        rockets.push({ x: w * (0.12 + Math.random() * 0.76), y: h, vy: -(7 + Math.random() * 3.5) * Math.sqrt(h / 900), ty: h * (0.1 + Math.random() * 0.35), hue: Math.floor(Math.random() * 360) });
+      ctx.save();
+      if (isDark) ctx.globalCompositeOperation = "lighter";
+      for (let i = rockets.length - 1; i >= 0; i--) {
+        const r = rockets[i];
+        r.y += r.vy; r.vy += 0.06;
+        ctx.beginPath(); ctx.moveTo(r.x, r.y); ctx.lineTo(r.x, r.y - r.vy * 3);
+        ctx.strokeStyle = `hsla(${r.hue},90%,${isDark ? 75 : 50}%,0.9)`; ctx.lineWidth = 2; ctx.stroke();
+        if (r.y <= r.ty || r.vy >= -0.8) {
+          const n = 46 + Math.floor(Math.random() * 20), big = 1.6 + Math.random() * 1.6;
+          for (let k = 0; k < n; k++) {
+            const a = (k / n) * Math.PI * 2 + Math.random() * 0.2, sp = big * (0.6 + Math.random() * 0.6);
+            sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 0.011 + Math.random() * 0.01, hue: (r.hue + (Math.random() < 0.25 ? 40 : 0)) % 360, r: 1.2 + Math.random() * 1.2 });
+          }
+          rockets.splice(i, 1);
+        }
+      }
+      if (sparks.length > 700) sparks = sparks.slice(-700);
+      sparks = sparks.filter((p) => p.life > 0);
+      for (const p of sparks) {
+        p.vx *= 0.985; p.vy = p.vy * 0.985 + 0.035; p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${p.hue},95%,${isDark ? 65 : 48}%,${Math.max(0, p.life)})`; ctx.fill();
+      }
+      ctx.restore();
+    };
 
     const draw = (t: number) => {
       ctx.clearRect(0, 0, w, h);
@@ -138,9 +172,10 @@ export function FestiveSnow() {
           if (f.y >= h - pileAt(f.x)) { addSnow(f.x, f.r * SNOW.pileSpeed); Object.assign(f, make(-5)); }
         }
         const a = f.star ? (still ? 0.5 : 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(t / (600 * f.tw) + f.phase))) : 0.6;
-        ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${col},${a})`; ctx.fill();
+        ctx.beginPath(); ctx.arc(f.x, f.y, f.gold ? f.r + 0.4 : f.r, 0, Math.PI * 2);
+        ctx.fillStyle = f.gold ? `rgba(251,191,36,${Math.min(1, a + 0.2)})` : `rgba(${col},${a})`; ctx.fill();
       }
+      fireworks(isDark);
       if (!still) smooth();
       // the snow pile
       ctx.beginPath(); ctx.moveTo(0, h);
@@ -337,6 +372,7 @@ export function FestiveSnow() {
   if (off || !isFestive()) return null;
   return (
     <>
+      <NewYearBanner />
       <canvas ref={ref} aria-hidden className="pointer-events-none fixed inset-0 z-[45]" style={{ touchAction: "none" }} />
       {/* clean the snow: the snow cleaner runs across and takes the snow away */}
       <button type="button" onClick={() => window.dispatchEvent(new Event("taskflow-snow-clean"))}
@@ -345,6 +381,23 @@ export function FestiveSnow() {
         <Shovel className="h-6 w-6" />
       </button>
     </>
+  );
+}
+
+/** a small note at the top: "5 days to 2027" … "Happy New Year 2027!" (can be closed for the day) */
+function NewYearBanner() {
+  const d = festiveToday(), mix = newYearMix(d), y = newYear(d);
+  const key = "taskflow-ny-banner-" + d.toISOString().slice(0, 10);
+  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(key) === "1"; } catch { return false; } });
+  if (mix <= 0 || hidden) return null;
+  const days = d.getMonth() === 11 ? 32 - d.getDate() : 0;
+  const text = mix >= 1 ? `🎉 Happy New Year ${y}!` : days === 1 ? `🎆 New Year's Eve — ${y} is almost here!` : `🎆 ${days} days to ${y}`;
+  return (
+    <div className="fixed left-1/2 top-20 z-[46] flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-300/60 bg-gradient-to-r from-amber-50 via-white to-amber-50 px-4 py-1.5 text-sm font-semibold text-amber-700 shadow-lg dark:border-amber-400/30 dark:from-amber-950/80 dark:via-slate-900/90 dark:to-amber-950/80 dark:text-amber-300 md:top-[76px]">
+      <span>{text}</span>
+      <button type="button" aria-label="Close" className="rounded-full px-1 text-amber-600/70 hover:text-amber-700 dark:text-amber-300/70"
+        onClick={() => { setHidden(true); try { localStorage.setItem(key, "1"); } catch { /* ignore */ } }}>×</button>
+    </div>
   );
 }
 

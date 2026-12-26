@@ -1,6 +1,6 @@
 // Santa in his sleigh with two reindeer, flying across near the logo (Christmas season only).
 // Pure SVG + CSS: no clicks captured, stays still for people who prefer reduced motion.
-import { isFestive } from "@/lib/festive";
+import { isFestive, newYear, newYearMix } from "@/lib/festive";
 
 const CSS = `
 @keyframes santa-fly { 0% { transform: translateX(60%) translateY(0); opacity: 0 } 6% { opacity: 1 }
@@ -18,6 +18,19 @@ const CSS = `
 
 export default function SantaSleigh({ className = "" }: { className?: string }) {
   if (!isFestive()) return null;
+  if (newYearMix() >= 1) {
+    // 1–6 Jan: Santa has gone home — a sparkling "Happy New Year" instead
+    return (
+      <div aria-hidden className={`pointer-events-none absolute inset-x-0 text-center ${className}`}>
+        <style>{`@keyframes ny-shine { 0%,100% { background-position: 0% 50% } 50% { background-position: 100% 50% } }
+          @keyframes ny-pop { 0%,100% { transform: scale(1) } 50% { transform: scale(1.04) } }
+          .ny-text { background: linear-gradient(90deg,#f59e0b,#fde68a,#d97706,#facc15,#f59e0b); background-size: 300% 100%;
+            -webkit-background-clip: text; background-clip: text; color: transparent; animation: ny-shine 4s ease-in-out infinite, ny-pop 2.4s ease-in-out infinite; }
+          @media (prefers-reduced-motion: reduce) { .ny-text { animation: none; } }`}</style>
+        <p className="ny-text font-heading text-2xl font-extrabold tracking-wide">✨ Happy New Year {newYear()} ✨</p>
+      </div>
+    );
+  }
   return (
     <div aria-hidden className={`pointer-events-none absolute inset-x-0 overflow-visible ${className}`}>
       <style>{CSS}</style>

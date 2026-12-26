@@ -2,7 +2,22 @@
 //  Christmas season (1 Dec – 6 Jan): Santa cap on the Trilo logos + falling snow.
 //  Turns itself on and off by date; the snow can be switched off per device.
 // ─────────────────────────────────────────────────────────────────────────────
-export const isFestive = (d = new Date()) => d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6);
+/** today — or, for testing, the date saved under localStorage "taskflow-festive-date" (e.g. "2027-01-01") */
+export const festiveToday = () => {
+  try { const v = localStorage.getItem("taskflow-festive-date"); if (v) return new Date(v + "T12:00:00"); } catch { /* ignore */ }
+  return new Date();
+};
+export const isFestive = (d = festiveToday()) => d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6);
+
+/** Christmas → New Year: 0 until 25 Dec, then grows a little every day (26 Dec ≈ 0.14 … 31 Dec ≈ 0.86), 1 from 1 Jan.
+ *  Snow fades out as this grows, and fireworks / gold sparkles take over. */
+export const newYearMix = (d = festiveToday()) => {
+  if (d.getMonth() === 0) return 1;
+  if (d.getMonth() !== 11 || d.getDate() <= 25) return 0;
+  return (d.getDate() - 25) / 7;
+};
+/** the year that is coming (or has just started) */
+export const newYear = (d = festiveToday()) => (d.getMonth() === 11 ? d.getFullYear() + 1 : d.getFullYear());
 
 /** Santa cap on the logos: ON ALL THE TIME (not only in the season). Set to false to go back to the normal logos. */
 export const SANTA_CAP_ALWAYS = true;
