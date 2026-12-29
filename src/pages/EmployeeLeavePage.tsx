@@ -17,7 +17,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import { AnimatePresence } from "framer-motion";
 import { X, CheckCircle2, Clock, XCircle } from "lucide-react";
-import { AssignLeaveModal, useMyLeavePeople } from "@/pages/AdminLeavePage";
+import { AssignLeaveModal } from "@/pages/AdminLeavePage";
+import { useMyLeavePeople } from "@/lib/leaveMarkers";
 
 export default function EmployeeLeavePage() {
   const { user } = useAuth();

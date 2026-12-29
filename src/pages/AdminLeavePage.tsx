@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect } from "react";
+import { Fragment, useMemo, useState, useEffect } from "react";
 import { endsNextDay, fmtMinutes, nextDate, rangeLabel, rangeMinutes, savedNextDay } from "@/lib/timeRange";
 import MobileSegments from "@/components/MobileSegments";
 import { motion, AnimatePresence } from "framer-motion";
@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import { exportLeavesToExcel } from "@/lib/leaveExcelExport";
 import LeaveBalanceTable from "@/components/LeaveBalanceTable";
+import { useMyLeavePeople } from "@/lib/leaveMarkers";
 import { PERSON_MERGE } from "@/lib/personMerge";
 
 export default function AdminLeavePage() {
@@ -129,7 +130,7 @@ export default function AdminLeavePage() {
     onError: (e: any) => toast.error(e.message),
   });
 
-  const { data: requests = [] } = useQuery({
+  const { data: allRequests = [] } = useQuery({
     queryKey: ["admin-leave"],
     queryFn: async () => {
       const { data } = await supabase.from("leave_requests")
@@ -139,6 +140,8 @@ export default function AdminLeavePage() {
     },
   });
 
+  // admins see everyone; anyone else (e.g. Hari) only the people admins gave them
+  const requests = useMemo(() => (isStrictAdmin ? allRequests : allRequests.filter((r: any) => myPeople.includes(r.employee_id))), [allRequests, isStrictAdmin, myPeople]);
   const catOf = (r: any): string => r.leave_category ?? (r.type === "permission" ? "permission" : r.type === "on_duty" ? "on_duty" : "casual_leave");
   const durOf = (r: any) => (r.start_time ? "time" : r.is_half_day ? "half" : "full");
   const CAT_LABEL: Record<string, string> = {
@@ -326,7 +329,7 @@ export default function AdminLeavePage() {
       )}
 
       {tab === "balance" && isStrictAdmin ? (
-        <LeaveBalanceTable requests={requests} search={search} />
+        <LeaveBalanceTable requests={requests} search={search} onlyIds={isStrictAdmin ? undefined : myPeople} />
       ) : (
       <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="space-y-2">
         {filtered.map((req: any, i: number) => {
@@ -627,21 +630,7 @@ function ReviewModal({ request, onClose }: { request: any; onClose: () => void }
   );
 }
 
-/** people the signed-in person may mark leave for (admins set this in "Who can mark leave") */
-export function useMyLeavePeople() {
-  const { user } = useAuth();
-  const { data = [] } = useQuery({
-    queryKey: ["my-leave-people", user?.id],
-    enabled: !!user,
-    staleTime: 5 * 60_000,
-    queryFn: async () => {
-      const { data, error } = await (supabase as any).from("leave_markers").select("employee_id").eq("marker_id", user!.id);
-      if (error) return [] as string[];                       // TRILO_leave_markers.sql not run yet
-      return (data ?? []).map((r: any) => r.employee_id as string);
-    },
-  });
-  return data;
-}
+export { useMyLeavePeople } from "@/lib/leaveMarkers";
 
 /** Admins: pick a person (e.g. Hari) and the people he can mark leave for. */
 function LeaveMarkersDialog({ open, onClose }: { open: boolean; onClose: () => void }) {

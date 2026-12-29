@@ -43,7 +43,7 @@ function daysInRange(req: any, from: Date, to: Date): number {
   return n;
 }
 
-export default function LeaveBalanceTable({ requests, search }: { requests: any[]; search: string }) {
+export default function LeaveBalanceTable({ requests, search, onlyIds }: { requests: any[]; search: string; onlyIds?: string[] }) {
   const fy = useMemo(() => financialYear(), []);
   const earned = Math.min(fy.monthsElapsed * PER_MONTH, PER_YEAR);
 
@@ -57,6 +57,7 @@ export default function LeaveBalanceTable({ requests, search }: { requests: any[
       return data ?? [];
     },
   });
+  const visibleEmployees = onlyIds ? (employees as any[]).filter((e) => onlyIds.includes(e.id)) : employees;
 
   const rows = useMemo(() => {
     // count up to the end of the financial year so approved future leave is included too
@@ -65,7 +66,7 @@ export default function LeaveBalanceTable({ requests, search }: { requests: any[
     // leaves add up — even if one of the accounts is an admin.
     const people: Array<{ key: string; name: string; ids: Set<string> }> = [];
     const byMerge: Record<string, { key: string; name: string; ids: Set<string> }> = {};
-    for (const p of employees as any[]) {
+    for (const p of visibleEmployees as any[]) {
       const target = mergedName(p.full_name);
       if (target) {
         if (!byMerge[target]) {
@@ -96,7 +97,7 @@ export default function LeaveBalanceTable({ requests, search }: { requests: any[
         const balance = earned - taken;
         return { id: e.key, name: e.name, taken, lop, balance, yearLeft: PER_YEAR - taken };
       });
-  }, [employees, requests, search, earned, fy]);
+  }, [visibleEmployees, requests, search, earned, fy]);
 
   const fyLabel = `Apr ${fy.startYear} – Mar ${fy.startYear + 1}`;
   const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));

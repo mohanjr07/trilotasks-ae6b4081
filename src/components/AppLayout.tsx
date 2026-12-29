@@ -21,6 +21,7 @@ import UserAvatar from "@/components/UserAvatar";
 import NotificationBell from "@/components/NotificationBell";
 import GetStartedIntro from "@/components/GetStartedIntro";
 import { useCanSeePayslips } from "@/lib/payslipsAccess";
+import { useMyLeavePeople } from "@/lib/leaveMarkers";
 import { canSeeLeads } from "@/lib/leadsAccess";
 import { canSeeAttendance } from "@/lib/attendanceAccess";
 import { canSeeProjectNames, setProjectNameAccess } from "@/lib/projectNames";
@@ -179,7 +180,11 @@ export default function AppLayout() {
     : baseNav;
   // Payslips: only Anu until they are switched on for everyone (app_flags.payslips_live)
   const { allowed: payslipsAllowed } = useCanSeePayslips(profile?.email);
-  const navPay = payslipsAllowed ? navWithOvertime : navWithOvertime.filter((n) => n.path !== "/payslips");
+  // All Leaves: admins; managers only when admins gave them people to mark leave for (e.g. Hari)
+  const leavePeople = useMyLeavePeople();
+  const showAllLeaves = isAdmin || leavePeople.length > 0;
+  const navPay = (payslipsAllowed ? navWithOvertime : navWithOvertime.filter((n) => n.path !== "/payslips"))
+    .filter((n) => n.path !== "/leave" || showAllLeaves);
   // Leads: admins + the sales team, right after Projects
   const navLeads = canSeeLeads(profile as any)
     ? navPay.flatMap((n) => (n.path === "/projects" ? [n, { label: "Leads", path: "/leads", icon: Handshake }] : [n]))
@@ -192,6 +197,7 @@ export default function AppLayout() {
     : navAtt;
   const roleKey = isAdmin ? "admin" : isManager ? "manager" : isIntern ? "intern" : "employee";
   const mobileTabs = mobileTabPaths[roleKey]
+    .map((p) => (p === "/leave" && !showAllLeaves ? "/my-leave" : p))       // managers without people: their own leave
     .map((p) => nav.find((n) => n.path === p))
     .filter(Boolean) as NavItem[];
   const currentLabel = nav.find((n) => n.path === location.pathname)?.label ?? "";
