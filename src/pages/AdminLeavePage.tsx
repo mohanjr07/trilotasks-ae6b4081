@@ -13,6 +13,7 @@ import StatusBadge from "@/components/StatusBadge";
 import UserAvatar from "@/components/UserAvatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
@@ -24,6 +25,8 @@ export default function AdminLeavePage() {
   const { user, profile } = useAuth();
   const queryClient = useQueryClient();
   const isStrictAdmin = profile?.role === "admin";
+  const myPeople = useMyLeavePeople();                       // people this person may mark leave for (set by admins)
+  const [showMarkers, setShowMarkers] = useState(false);
   const [editLeave, setEditLeave] = useState<any>(null);   // admin: edit a leave
   const [tab, setTab] = useState("all");
   const [search, setSearch] = useState("");
@@ -203,8 +206,12 @@ export default function AdminLeavePage() {
         <h1 className="font-heading text-2xl sm:text-[28px] font-bold text-ink-primary flex flex-wrap items-center gap-x-2 gap-y-1">
           <span>Leave & Permissions</span> {pending > 0 && <span className="text-xs sm:text-sm font-body font-medium bg-warning-light text-warning px-2 py-0.5 rounded-pill whitespace-nowrap">{pending} pending</span>}
         </h1>
+        {!isStrictAdmin && myPeople.length > 0 && (
+          <Button onClick={() => setShowAssignLeave(true)} size="sm"><Plus className="h-4 w-4 mr-1.5" /> Mark Leave</Button>
+        )}
         {isStrictAdmin && (
           <div className="flex flex-wrap gap-2">
+            <Button onClick={() => setShowMarkers(true)} size="sm" variant="outline">Who can mark leave</Button>
             <Button onClick={() => setShowExport(true)} size="sm" variant="outline">
               <FileSpreadsheet className="h-4 w-4 mr-1.5" /> Export to Excel
             </Button>
@@ -421,6 +428,8 @@ export default function AdminLeavePage() {
         isPending={deleteRequest.isPending}
       />
       {isStrictAdmin && <AssignLeaveModal open={showAssignLeave} onClose={() => setShowAssignLeave(false)} />}
+      {!isStrictAdmin && myPeople.length > 0 && <AssignLeaveModal open={showAssignLeave} onlyIds={myPeople} onClose={() => setShowAssignLeave(false)} />}
+      {isStrictAdmin && showMarkers && <LeaveMarkersDialog open onClose={() => setShowMarkers(false)} />}
       {isStrictAdmin && editLeave && <AssignLeaveModal open editing={editLeave} onClose={() => setEditLeave(null)} />}
       {isStrictAdmin && <ExportLeaveModal open={showExport} onClose={() => setShowExport(false)} />}
     </AnimatedPage>
@@ -618,8 +627,120 @@ function ReviewModal({ request, onClose }: { request: any; onClose: () => void }
   );
 }
 
+/** people the signed-in person may mark leave for (admins set this in "Who can mark leave") */
+export function useMyLeavePeople() {
+  const { user } = useAuth();
+  const { data = [] } = useQuery({
+    queryKey: ["my-leave-people", user?.id],
+    enabled: !!user,
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await (supabase as any).from("leave_markers").select("employee_id").eq("marker_id", user!.id);
+      if (error) return [] as string[];                       // TRILO_leave_markers.sql not run yet
+      return (data ?? []).map((r: any) => r.employee_id as string);
+    },
+  });
+  return data;
+}
+
+/** Admins: pick a person (e.g. Hari) and the people he can mark leave for. */
+function LeaveMarkersDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [marker, setMarker] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [find, setFind] = useState("");
+  const [saving, setSaving] = useState(false);
+  const { data: people = [] } = useQuery({
+    queryKey: ["all-employees", "all"],
+    queryFn: async () => (await supabase.from("profiles").select("id, full_name").eq("is_active", true).order("full_name")).data ?? [],
+  });
+  const { data: rows = [], error: loadErr } = useQuery({
+    queryKey: ["leave-markers"],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any).from("leave_markers").select("marker_id, employee_id");
+      if (error) throw error;
+      return data as Array<{ marker_id: string; employee_id: string }>;
+    },
+  });
+  const nameOf = (id: string) => (people as any[]).find((p) => p.id === id)?.full_name ?? "—";
+  const markers = Array.from(new Set(rows.map((r) => r.marker_id)));
+  const choose = (id: string) => { setMarker(id); setPicked(new Set(rows.filter((r) => r.marker_id === id).map((r) => r.employee_id))); };
+  const save = async () => {
+    if (!marker) return;
+    setSaving(true);
+    try {
+      const sb = supabase as any;
+      const { error: d } = await sb.from("leave_markers").delete().eq("marker_id", marker);
+      if (d) throw d;
+      if (picked.size) { const { error: i } = await sb.from("leave_markers").insert([...picked].map((e) => ({ marker_id: marker, employee_id: e }))); if (i) throw i; }
+      toast.success(`${nameOf(marker)} can mark leave for ${picked.size} ${picked.size === 1 ? "person" : "people"}`);
+      queryClient.invalidateQueries({ queryKey: ["leave-markers"] });
+      queryClient.invalidateQueries({ queryKey: ["my-leave-people"] });
+      setMarker("");
+    } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
+  };
+  const list = (people as any[]).filter((p) => p.id !== marker && (!find.trim() || p.full_name.toLowerCase().includes(find.trim().toLowerCase())));
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Who can mark leave</DialogTitle>
+          <DialogDescription>Choose a person and the people they can mark leave for. They get a “Mark Leave” button on the leave page — only for those people.</DialogDescription>
+        </DialogHeader>
+        {loadErr ? (
+          <p className="rounded-lg border border-warning/40 bg-warning-light p-3 text-sm text-warning">Run <b>TRILO_leave_markers.sql</b> in Supabase to switch this on.</p>
+        ) : !marker ? (
+          <div className="space-y-3">
+            {markers.length > 0 && (
+              <div className="divide-y divide-border rounded-xl border border-border">
+                {markers.map((m) => (
+                  <button key={m} type="button" onClick={() => choose(m)} className="flex w-full items-center justify-between p-3 text-left hover:bg-muted/40">
+                    <span className="font-medium text-ink-primary">{nameOf(m)}</span>
+                    <span className="text-xs text-ink-muted">{rows.filter((r) => r.marker_id === m).length} people · Edit</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <label className="block text-xs font-medium text-ink-secondary">{markers.length ? "Add another person" : "Person who will mark leave"}
+              <select value="" onChange={(e) => e.target.value && choose(e.target.value)} className="mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
+                <option value="">Choose a person — e.g. Hari</option>
+                {(people as any[]).filter((p) => !markers.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
+              </select>
+            </label>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <p className="text-sm text-ink-secondary"><b className="text-ink-primary">{nameOf(marker)}</b> can mark leave for:</p>
+            <div className="flex gap-2">
+              <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search people" className="h-9" />
+              <Button size="sm" variant="outline" className="h-9" onClick={() => setPicked(new Set([...picked, ...list.map((p) => p.id)]))}>Select shown</Button>
+              <Button size="sm" variant="ghost" className="h-9" onClick={() => setPicked(new Set())}>Clear</Button>
+            </div>
+            <div className="max-h-[45vh] divide-y divide-border overflow-y-auto rounded-xl border border-border">
+              {list.map((p) => (
+                <label key={p.id} className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted/40">
+                  <input type="checkbox" className="h-4 w-4 accent-primary" checked={picked.has(p.id)}
+                    onChange={(e) => { const n = new Set(picked); e.target.checked ? n.add(p.id) : n.delete(p.id); setPicked(n); }} />
+                  <span className="text-sm text-ink-primary">{p.full_name}</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-ink-muted">{picked.size} selected</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" onClick={() => setMarker("")}>Back</Button>
+                <Button onClick={save} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** Assign leave on behalf of people — or, with `editing`, change an existing leave. */
-function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: () => void; editing?: any }) {
+export function AssignLeaveModal({ open, onClose, editing, onlyIds }: { open: boolean; onClose: () => void; editing?: any; onlyIds?: string[] }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   // several people can get the same leave in one go
@@ -693,12 +814,11 @@ function AssignLeaveModal({ open, onClose, editing }: { open: boolean; onClose: 
   }, [leaveCategory]);
 
   const { data: employees = [] } = useQuery({
-    queryKey: ["all-employees"],
+    queryKey: ["all-employees", onlyIds?.join(",") ?? "all"],
     queryFn: async () => {
-      const { data } = await supabase.from("profiles")
-        .select("id, full_name")
-        .eq("is_active", true)
-        .order("full_name");
+      let q = supabase.from("profiles").select("id, full_name").eq("is_active", true).order("full_name");
+      if (onlyIds) q = q.in("id", onlyIds.length ? onlyIds : ["00000000-0000-0000-0000-000000000000"]);   // a leave marker: only his people
+      const { data } = await q;
       return data ?? [];
     },
     enabled: open,

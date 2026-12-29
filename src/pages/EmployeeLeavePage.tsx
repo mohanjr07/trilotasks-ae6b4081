@@ -17,9 +17,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import { AnimatePresence } from "framer-motion";
 import { X, CheckCircle2, Clock, XCircle } from "lucide-react";
+import { AssignLeaveModal, useMyLeavePeople } from "@/pages/AdminLeavePage";
 
 export default function EmployeeLeavePage() {
   const { user } = useAuth();
+  const myPeople = useMyLeavePeople();               // set by admins: people I can mark leave for
+  const [markOpen, setMarkOpen] = useState(false);
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [tab, setTab] = useState("all");
@@ -71,10 +74,18 @@ export default function EmployeeLeavePage() {
     <AnimatedPage>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <h1 className="font-heading text-2xl sm:text-[28px] font-bold text-ink-primary">Leave & Permissions</h1>
-        <Button onClick={() => setCreateOpen(true)} className="gap-2">
-          <Plus className="h-4 w-4" /> New Request
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {myPeople.length > 0 && (
+            <Button variant="outline" onClick={() => setMarkOpen(true)} className="gap-2">
+              <Plus className="h-4 w-4" /> Mark leave for my team
+            </Button>
+          )}
+          <Button onClick={() => setCreateOpen(true)} className="gap-2">
+            <Plus className="h-4 w-4" /> New Request
+          </Button>
+        </div>
       </div>
+      {myPeople.length > 0 && <AssignLeaveModal open={markOpen} onlyIds={myPeople} onClose={() => setMarkOpen(false)} />}
 
       <motion.div variants={staggerContainer} initial="hidden" animate="visible" className="grid grid-cols-3 gap-2 sm:gap-4 mb-6">
         <StatCard title="Approved" value={approved} icon={CheckCircle2} iconBg="bg-success-light" iconColor="text-success" />
