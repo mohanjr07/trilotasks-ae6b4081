@@ -1,6 +1,6 @@
 // Santa in his sleigh with two reindeer, flying across near the logo (Christmas season only).
 // Pure SVG + CSS: no clicks captured, stays still for people who prefer reduced motion.
-import { isFestive, newYear, newYearMix } from "@/lib/festive";
+import { isFestive, isPongalWeek, newYear, newYearMix } from "@/lib/festive";
 
 const CSS = `
 @keyframes santa-fly { 0% { transform: translateX(60%) translateY(0); opacity: 0 } 6% { opacity: 1 }
@@ -17,6 +17,19 @@ const CSS = `
 `;
 
 export default function SantaSleigh({ className = "" }: { className?: string }) {
+  if (isPongalWeek()) {
+    // Pongal week on the login page
+    return (
+      <div aria-hidden className={`pointer-events-none absolute inset-x-0 text-center ${className}`}>
+        <style>{`@keyframes pg-shine { 0%,100% { background-position: 0% 50% } 50% { background-position: 100% 50% } }
+          .pg-text { background: linear-gradient(90deg,#ea580c,#facc15,#16a34a,#f59e0b,#ea580c); background-size: 300% 100%;
+            -webkit-background-clip: text; background-clip: text; color: transparent; animation: pg-shine 5s ease-in-out infinite; }
+          @media (prefers-reduced-motion: reduce) { .pg-text { animation: none; } }`}</style>
+        <p className="pg-text font-heading text-xl font-extrabold tracking-wide">🌾 இனிய பொங்கல் நல்வாழ்த்துகள் 🌾</p>
+        <p className="pg-text text-sm font-bold">Happy Pongal</p>
+      </div>
+    );
+  }
   if (!isFestive()) return null;
   if (newYearMix() >= 1) {
     // 1–6 Jan: Santa has gone home — a sparkling "Happy New Year" instead

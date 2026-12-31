@@ -5,6 +5,7 @@ import { Outlet, useLocation, useNavigate, Link } from "react-router-dom";
 import InstallAppBanner from "@/components/InstallAppBanner";
 import FormDraftKeeper from "@/components/FormDraftKeeper";
 import { FestiveSnow, SnowToggle } from "@/components/FestiveSnow";
+import { PongalEffect } from "@/components/PongalEffect";
 import { festiveLogo } from "@/lib/festive";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -430,6 +431,7 @@ export default function AppLayout() {
         )}
         <FormDraftKeeper userId={authUser?.id ?? profile?.id} />
         <FestiveSnow />
+        <PongalEffect />
         <main className={cn("flex-1 px-4 pt-2 pb-32 md:px-8 md:py-8 mx-auto w-full", location.pathname.startsWith("/leads") ? "max-w-none" : "max-w-[1280px]")}>
           <InstallAppBanner />
           <AnnouncementPopup />

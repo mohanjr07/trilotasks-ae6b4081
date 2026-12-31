@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Shovel, Snowflake } from "lucide-react";
 import { toast } from "sonner";
-import { festiveToday, isFestive, newYear, newYearMix, setSnowOff, snowOff } from "@/lib/festive";
+import { festiveToday, isFestive, isPongalWeek, newYear, newYearMix, setSnowOff, snowOff } from "@/lib/festive";
 
 type Flake = { x: number; y: number; r: number; vy: number; sway: number; phase: number; star: boolean; tw: number; gold?: boolean };
 type Rocket = { x: number; y: number; vy: number; ty: number; hue: number };
@@ -408,7 +408,7 @@ function NewYearBanner() {
 /** header button: snow on / off (saved on this device) — only shown in the season */
 export function SnowToggle({ className = "" }: { className?: string }) {
   const [off, setOff] = useState(snowOff());
-  if (!isFestive()) return null;
+  if (!isFestive() && !isPongalWeek()) return null;
   return (
     <button type="button" title={off ? "Turn the snow on" : "Turn the snow off"} aria-label="Snow on or off"
       onClick={() => { setSnowOff(!off); setOff(!off); window.dispatchEvent(new Event("taskflow-snow")); }}
