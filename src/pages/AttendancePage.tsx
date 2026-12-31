@@ -358,6 +358,20 @@ export default function AttendancePage() {
   const leavesFor = (userId: string | null, day: string): OdRow[] =>
     !userId ? [] : (leaveQ.data ?? []).filter((o) => o.employee_id === userId && o.start_date <= day && (o.end_date ?? o.start_date) >= day);
   const odFor = (userId: string | null, day: string): OdRow | undefined => leavesFor(userId, day).find(isOd);
+  // click a name in Weekly / Monthly → that person's days (punch in / out, missing punch-outs) for the period
+  const [person, setPerson] = useState<{ id: string; name: string; company?: string | null } | null>(null);
+  const periodFrom = view === "weekly" ? weekStart : monthStart, periodTo = view === "weekly" ? weekEnd : monthEnd;
+  const personQ = useQuery({
+    queryKey: ["attendance-person", person?.id, person?.company, periodFrom, periodTo],
+    enabled: !!person,
+    queryFn: async () => {
+      let q = db.from("attendance").select("*").eq("employee_id", person!.id).gte("work_date", periodFrom).lte("work_date", periodTo).order("work_date");
+      if (person!.company) q = q.eq("company", person!.company);
+      const { data, error } = await q;
+      if (error) throw error;
+      return ((data ?? []) as AttendanceRow[]).map(fixLonePunch);
+    },
+  });
   /** a leave / permission / OD that explains a late punch-in or an early punch-out */
   const coversLate = (r: AttendanceRow) => leavesFor(r.user_id, r.work_date).some((l) =>
     l.leave_category === "late" || (isFullDay(l) && l.type !== "leave") || (l.is_half_day && l.half_day_period !== "PM")
@@ -777,7 +791,7 @@ export default function AttendancePage() {
             <>
             <ul className="md:hidden divide-y divide-border">
               {(view === "weekly" ? weeklyRows : monthlyRows).map((r) => (
-                <li key={r.employee_id} className="px-4 py-3">
+                <li key={r.employee_id} className="px-4 py-3 cursor-pointer active:bg-muted/40" onClick={() => setPerson({ id: r.employee_id, name: nameOf(r), company: r.company })}>
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-ink-primary truncate">{nameOf(r)}{company === "all" && <CompanyBadge c={r.company} />}</p>
@@ -809,7 +823,11 @@ export default function AttendancePage() {
                 {(view === "weekly" ? weeklyRows : monthlyRows).map((r) => (
                   <tr key={r.employee_id} className="border-b border-border last:border-0 hover:bg-muted/40">
                     <Td className="text-ink-muted">{r.employee_id}</Td>
-                    <Td className="font-medium text-ink-primary">{nameOf(r)}{company === "all" && <CompanyBadge c={r.company} />}</Td>
+                    <Td className="font-medium text-ink-primary">
+                      <button type="button" onClick={() => setPerson({ id: r.employee_id, name: nameOf(r), company: r.company })}
+                        className="text-left hover:text-primary hover:underline" title="See each day — punch in / out and missing punch-outs">{nameOf(r)}</button>
+                      {company === "all" && <CompanyBadge c={r.company} />}
+                    </Td>
                     <Td>{r.days_present}</Td>
                     <Td>{r.missing_punch_out > 0 ? <span className="text-warning">{r.missing_punch_out}</span> : 0}</Td>
                     <Td>{fmtHours(r.total_hours)}</Td>
@@ -828,6 +846,69 @@ export default function AttendancePage() {
           )
         )}
       </div>
+
+      <Dialog open={!!person} onOpenChange={(o) => !o && setPerson(null)}>
+        <DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{person?.name}</DialogTitle>
+            <DialogDescription>
+              ID {person?.id} · {format(parseISO(periodFrom), "d MMM")} – {format(parseISO(periodTo), "d MMM yyyy")}
+            </DialogDescription>
+          </DialogHeader>
+          {personQ.isLoading ? <p className="py-8 text-center text-sm text-ink-muted">Loading…</p> : (() => {
+            const days = personQ.data ?? [];
+            const real = (r: AttendanceRow) => r.source !== "leave" && r.source !== "register";
+            const missingOut = days.filter((r) => real(r) && r.punch_in && !r.punch_out && !odFor(r.user_id, r.work_date));
+            const missingIn = days.filter((r) => real(r) && !r.punch_in && r.punch_out);
+            const hours = days.reduce((t, r) => t + Number(r.total_hours || 0), 0);
+            return (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-muted/60 py-2"><p className="text-lg font-semibold text-ink-primary">{days.filter((r) => r.punch_in || r.punch_out).length}</p><p className="text-[11px] text-ink-muted">Days present</p></div>
+                  <div className="rounded-lg bg-muted/60 py-2"><p className={`text-lg font-semibold ${missingOut.length + missingIn.length ? "text-warning" : "text-ink-primary"}`}>{missingOut.length + missingIn.length}</p><p className="text-[11px] text-ink-muted">Missing punches</p></div>
+                  <div className="rounded-lg bg-muted/60 py-2"><p className="text-lg font-semibold text-ink-primary">{fmtHours(hours)}</p><p className="text-[11px] text-ink-muted">Total hours</p></div>
+                </div>
+                {(missingOut.length > 0 || missingIn.length > 0) && (
+                  <div className="rounded-lg border border-warning/40 bg-warning-light p-2.5 text-sm text-warning">
+                    {missingOut.length > 0 && <p><b>Missing punch-out:</b> {missingOut.map((r) => format(parseISO(r.work_date), "EEE d MMM")).join(", ")}</p>}
+                    {missingIn.length > 0 && <p><b>Missing punch-in:</b> {missingIn.map((r) => format(parseISO(r.work_date), "EEE d MMM")).join(", ")}</p>}
+                  </div>
+                )}
+                {days.length === 0 ? <p className="py-6 text-center text-sm text-ink-muted">No punches in this period.</p> : (
+                  <div className="overflow-x-auto rounded-xl border border-border">
+                    <table className="w-full text-sm">
+                      <thead><tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wide text-ink-muted">
+                        <Th>Date</Th><Th>Punch In</Th><Th>Punch Out</Th><Th>Hours</Th><Th>Overtime</Th>
+                      </tr></thead>
+                      <tbody>
+                        {days.map((r) => {
+                          const flag = missingOut.includes(r) || missingIn.includes(r);
+                          return (
+                            <tr key={r.work_date + (r.company ?? "")} className={`border-b border-border last:border-0 ${flag ? "bg-warning/5" : ""}`}>
+                              <Td className="font-medium text-ink-primary whitespace-nowrap">{format(parseISO(r.work_date), "EEE, d MMM")}{real(r) && <LeaveChips leaves={leavesFor(r.user_id, r.work_date)} />}</Td>
+                              {r.source === "leave" ? (
+                                <td colSpan={2} className="px-3 sm:px-4 py-3"><LeaveDayBadge leaves={leavesFor(r.user_id, r.work_date)} /></td>
+                              ) : r.source === "register" ? (
+                                <td colSpan={2} className="px-3 sm:px-4 py-3"><RegisterBadge status={r.status} /></td>
+                              ) : (<>
+                                <Td>{r.punch_in ? fmtTime(r.punch_in) : <Missing />}<LateTag min={coversLate(r) ? 0 : lateBy(r)} label={lateLabel(r)} /></Td>
+                                <Td>{r.punch_out ? fmtTime(r.punch_out) : odFor(r.user_id, r.work_date) ? <OdBadge od={odFor(r.user_id, r.work_date)!} /> : <Missing />}<LateTag min={coversEarly(r) ? 0 : earlyBy(r)} label="Left early" /></Td>
+                              </>)}
+                              <Td>{fmtHours(r.total_hours)}</Td>
+                              <Td><OtCell r={r} /></Td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="text-[11px] text-ink-muted">Days with no punch at all aren't listed. An approved On Duty fills in for a missing punch-out.</p>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
 
       {isStrictAdmin && <LinkMachineIdsDialog open={showLink} onOpenChange={setShowLink} />}
       {isStrictAdmin && showImport && <ImportPunchesDialog onClose={() => setShowImport(false)} />}
